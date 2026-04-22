@@ -1,5 +1,5 @@
 # Byte-compiled / optimized / DLL files
-__pycache__/
+__pycache__
 *.py[cod]
 *$py.class
 
@@ -44,3 +44,8 @@ main.py
 
 # Ignore JSON for now
 *.json
+
+.venv
+
+.vscode
+
