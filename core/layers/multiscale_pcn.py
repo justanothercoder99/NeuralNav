@@ -3,6 +3,8 @@ import torch
 from numpy.random import default_rng
 from typing import Optional
 
+from .schemes import PCN_WEIGHT_INIT
+
 # Set a fixed seed similar to tf.random.set_seed(5)
 torch.manual_seed(5)
 
@@ -61,8 +63,7 @@ class PlaceCellLayer:
 
         # Input weight matrix connecting place cells to BVCs
         # Shape: (num_pc, num_bvc)
-        w_in_init = rng.binomial(n=1, p=w_in_init_ratio, size=(num_pc, self.num_bvc))
-        w_in_init = torch.tensor(w_in_init, dtype=self.dtype, device=self.device)
+        w_in_init = 
         # We wrap in nn.Parameter so the weights can be learnable if needed
         self.w_in = torch.nn.Parameter(w_in_init, requires_grad=False)
 
@@ -131,6 +132,22 @@ class PlaceCellLayer:
 
         # Enables/disables updating weights in the tripartite synapses to track adjacencies between cells
         self.enable_stdp = enable_stdp
+
+    def get_intial_w_in(self, w_in_init_ratio: float = 0.25, w_scale_epsilon: float = 0.01, scheme=PCN_WEIGHT_INIT.BERNOULLI) -> torch.Tensor:
+        """Return the initial input weights from BVCs to place cells."""
+        if scheme == PCN_WEIGHT_INIT.BERNOULLI:
+            w_in_init, rng.binomial(n=1, p=w_in_init_ratio, size=(num_pc, self.num_bvc))
+        elif scheme == PCN_WEIGHT_INIT.UNIFORM:
+            w_in_init = rng.uniform(0, w_scale_epsilon, size=(self.num_pc, self.num_bvc))
+        elif scheme == PCN_WEIGHT_INIT.BERNOULLI_UNIFORM:
+            bernoulli_mask = rng.binomial(n=1, p=w_in_init_ratio, size=(self.num_pc, self.num_bvc))
+            uniform_values = rng.uniform(0, w_scale_epsilon, size=(self.num_pc, self.num_bvc))
+            w_in_init = bernoulli_mask * uniform_values
+        else:
+            raise ValueError(f"Invalid weight initialization scheme: {scheme}")
+            
+        w_in_init = torch.tensor(w_in_init, dtype=self.dtype, device=self.device)
+        return self.initial_w_in.clone().detach()
 
     def get_place_cell_activations(
         self,

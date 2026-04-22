@@ -100,7 +100,7 @@ Pose {
 DEF agent Create {
   translation 0 0.0441865 0
   rotation -0.6607352787486408 0.5303053028717288 0.5312298722427797 1.9727887896457816
-  controller "multiscale_grid_controller"
+  controller "msg_controller_v13"
   supervisor TRUE
   bodySlot [
     Solid {

@@ -6,8 +6,8 @@ import pickle
 from typing import Optional
 
 # Hardcoded world name
-WORLD_NAME = "20x20_1obstacle_learning_0"
-CONTROLLER = "multiscale_controller"
+WORLD_NAME = "A_iCreateBotEasy_10"
+CONTROLLER = "create3_grid"
 
 def load_pickle(file_path):
     """Load a pickle file from the given path."""
@@ -79,6 +79,7 @@ def plot_overlayed_cells(
     for idx, cell_index in enumerate(cell_indices):
         # Get activations for this cell
         activations = hmap_pcn[:, cell_index]
+        print(activations, len(activations))
 
         # Positions where activation is greater than zero
         mask = activations > 0
@@ -165,6 +166,14 @@ if __name__ == "__main__":
     # Load hmap data from hardcoded world name
     hmap_loc, hmap_pcn = load_hmaps()
     hmap_x, hmap_z, hmap_y = convert_xzy_hmaps(hmap_loc)
+
+    print(hmap_pcn.shape)
+    unique_rows, count = np.unique(hmap_pcn, axis=0, return_counts=True)
+    print(len(unique_rows))
+    print("counts", count, len(count))
+    unique_rows, count = np.unique(hmap_pcn, axis=1, return_counts=True)
+    print(len(unique_rows))
+    print("counts", count, len(count))
 
     # Example usage with all parameters
     plot_overlayed_cells(

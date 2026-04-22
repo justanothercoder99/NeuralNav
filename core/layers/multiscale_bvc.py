@@ -2,6 +2,7 @@
 import torch
 import numpy as np
 import matplotlib.pyplot as plt
+from typing import Literal
 
 
 class BoundaryVectorCellLayer:
@@ -21,6 +22,7 @@ class BoundaryVectorCellLayer:
         sigma_r: float,  # Standard deviation for distance tuning
         max_dist: float,  # Maximum response distance
         num_bvc_per_dir: int = 50,  # Number of BVCs per head direction
+        normalise_activations_by: Literal["bvc", "lidar"] = "bvc",  # Option to normalise by number of BVCs or LiDAR points
         dtype: torch.dtype = torch.float32,
         device: torch.device = torch.device("cpu"),
     ) -> None:
@@ -38,6 +40,7 @@ class BoundaryVectorCellLayer:
         self.device = device
         self.dtype = dtype
         self.n_res = n_res
+        self.normalise_activations_by = normalise_activations_by
 
         # Convert sigma_theta from degrees to radians
         self.sigma_theta = torch.tensor(
@@ -70,9 +73,9 @@ class BoundaryVectorCellLayer:
 
         self.num_bvc = self.d_i.numel()
 
-        # Compute Angular Gaussian Matrix (n_res, n_res)
+        # Compute Angular Gaussian Matrix (N_dist * n_hd, n_res)
         lidar_angles_expanded = self.lidar_angles.unsqueeze(0)  # (1, n_res)
-        phi_i_expanded = self.phi_i.T  # (n_res, 1)
+        phi_i_expanded = self.phi_i.T  # (N_dist * n_hd, 1)
         angular_diff = torch.remainder(
             torch.abs(lidar_angles_expanded - phi_i_expanded), 2 * torch.pi
         )
@@ -90,9 +93,9 @@ class BoundaryVectorCellLayer:
         """Compute the activation of the BVC neurons given LiDAR distance readings."""
         # Expand distance tensor for broadcasting
         distances_expanded = distances.unsqueeze(0)  # (1, n_res)
-        d_i_expanded = self.d_i.T  # (n_res, 1)
+        d_i_expanded = self.d_i.T  # (N_dist * n_hd, 1)
 
-        # Compute Distance Gaussian Matrix (n_res, n_res)
+        # Compute Distance Gaussian Matrix (N_dist * n_hd, n_res)
         distance_gaussian_matrix = torch.exp(
             -((distances_expanded - d_i_expanded) ** 2) / (2 * self.sigma_r**2)
         ) / torch.sqrt(2 * torch.pi * self.sigma_r**2)
@@ -103,14 +106,17 @@ class BoundaryVectorCellLayer:
         )
         bvc_activations = torch.sum(bvc_pre_sum_activations, dim=1)
 
-        # # **Normalize activations to [0, 0.5]**
-        # max_activation = torch.max(bvc_activations)
-        # if max_activation > 0:
-        #     bvc_activations /= 2.0 * max_activation
-        bvc_activations = bvc_activations / self.num_bvc
+        bvc_activations = self.normalise_activations(activations = bvc_activations, by = self.normalise_activations_by)
 
         self.bvc_activations = bvc_activations
         return bvc_activations
+
+    def normalise_activations(self, activations: torch.Tensor, by: Literal["bvc", "lidar"] = "bvc") -> torch.Tensor:
+        if by == "bvc":
+            activations = activations / self.num_bvc
+        elif by == "lidar":
+            activations = activations / self.n_res
+        return activations
 
     def plot_activation(self, distances: np.ndarray) -> None:
         """Visualizes the BVC activations in a polar plot and overlays the boundary (LiDAR readings)."""
