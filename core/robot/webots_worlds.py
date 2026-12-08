@@ -14,8 +14,66 @@ These configurations are used by:
 Author: Claude Code
 """
 
-# World Configuration Definitions
+import math
+from itertools import product
+
+
+def _projected_box_bounds(translation, rotation, lower, upper):
+    """Conservative X-Z footprint of a rotated local collision envelope."""
+    axis = rotation[:3]
+    axis_length = math.sqrt(sum(component * component for component in axis))
+    axis_x, axis_y, axis_z = [component / axis_length for component in axis]
+    cosine = math.cos(rotation[3])
+    sine = math.sin(rotation[3])
+    complement = 1.0 - cosine
+    matrix = (
+        (cosine + axis_x * axis_x * complement, axis_x * axis_y * complement - axis_z * sine, axis_x * axis_z * complement + axis_y * sine),
+        (axis_y * axis_x * complement + axis_z * sine, cosine + axis_y * axis_y * complement, axis_y * axis_z * complement - axis_x * sine),
+        (axis_z * axis_x * complement - axis_y * sine, axis_z * axis_y * complement + axis_x * sine, cosine + axis_z * axis_z * complement),
+    )
+    corners = [
+        [translation[index] + sum(coefficient * value for coefficient, value in zip(matrix[index], corner)) for index in (0, 2)]
+        for corner in product(*zip(lower, upper))
+    ]
+    return [
+        [min(corner[index] for corner in corners) for index in (0, 1)],
+        [max(corner[index] for corner in corners) for index in (0, 1)],
+    ]
+
+
 WORLD_CONFIGS = {
+    "20x20_four_objects_realistic": {
+        "size": [20.0, 20.0],
+        "obstacles": [
+            {
+                "type": "rectangle",
+                "name": "corner_table",
+                "bounds": _projected_box_bounds(
+                    [8.1, 0.0, 8.1],
+                    [0.9161682479811255, -0.2834040767095586, -0.2834040767095586, -1.6582353071795861],
+                    [-0.5, -0.7, 0.0], [0.5, 0.7, 0.74],
+                ),
+            },
+            {
+                "type": "rectangle",
+                "name": "corner_chair",
+                "bounds": _projected_box_bounds(
+                    [-8.1, 0.0, 8.1],
+                    [-0.9946073894375255, 0.07333462871410029, 0.07333602871464846, 1.5762],
+                    [-0.29, -0.25, 0.0], [0.25, 0.25, 1.01],
+                ),
+            },
+            {
+                "type": "rectangle",
+                "name": "corner_door",
+                "bounds": _projected_box_bounds(
+                    [8.1, -2.10454e-7, -9.88],
+                    [0.5773512691895147, 0.5773492691885823, 0.5773502691890485, -2.094395307179586],
+                    [-0.15, -0.65, 0.0], [0.201, 0.65, 2.2],
+                ),
+            },
+        ],
+    },
     "20x20_multi_goal": {
         "size": [20.0, 20.0],  # [width, height] in meters
         "obstacles": []  # Open environment - no obstacles

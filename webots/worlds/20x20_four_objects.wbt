@@ -1,0 +1,365 @@
+#VRML_SIM R2025a utf8
+
+EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/robots/irobot/create/protos/Create.proto"
+EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/floors/protos/RectangleArena.proto"
+EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/backgrounds/protos/TexturedBackground.proto"
+EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/backgrounds/protos/TexturedBackgroundLight.proto"
+EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/appearances/protos/BrushedAluminium.proto"
+
+WorldInfo {
+  info [
+    "20x20 square arena with four unique corner objects: table, chair, clock, door"
+  ]
+  title "20x20_four_objects"
+  coordinateSystem "NUE"
+}
+Viewpoint {
+  orientation -0.7071 0.7071 0 3.14159
+  position 0 35 0
+  near 0.1
+}
+TexturedBackground {
+}
+TexturedBackgroundLight {
+}
+RectangleArena {
+  rotation 1 0 0 -1.5708
+  floorSize 20 20
+  floorAppearance NULL
+  wallHeight 0.5
+  wallAppearance BrushedAluminium {
+    colorOverride 0 1 1
+    IBLStrength 11
+  }
+}
+
+# Corner 1: TABLE (top-right corner)
+Pose {
+  translation 8.2 0 8.2
+  children [
+    Shape {
+      appearance Appearance {
+        material Material {
+          diffuseColor 0.55 0.35 0.2
+        }
+      }
+      geometry Box {
+        size 1.4 0.08 0.9
+      }
+    }
+    Pose {
+      translation 0.62 -0.36 0.37
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.4 0.25 0.15
+            }
+          }
+          geometry Box {
+            size 0.08 0.72 0.08
+          }
+        }
+      ]
+    }
+    Pose {
+      translation -0.62 -0.36 0.37
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.4 0.25 0.15
+            }
+          }
+          geometry Box {
+            size 0.08 0.72 0.08
+          }
+        }
+      ]
+    }
+    Pose {
+      translation 0.62 -0.36 -0.37
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.4 0.25 0.15
+            }
+          }
+          geometry Box {
+            size 0.08 0.72 0.08
+          }
+        }
+      ]
+    }
+    Pose {
+      translation -0.62 -0.36 -0.37
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.4 0.25 0.15
+            }
+          }
+          geometry Box {
+            size 0.08 0.72 0.08
+          }
+        }
+      ]
+    }
+  ]
+}
+
+# Corner 2: CHAIR (top-left corner)
+Pose {
+  translation -8.2 0 8.2
+  children [
+    Pose {
+      translation 0 0.28 0
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.2 0.35 0.75
+            }
+          }
+          geometry Box {
+            size 0.8 0.08 0.8
+          }
+        }
+      ]
+    }
+    Pose {
+      translation 0 0.68 -0.34
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.18 0.3 0.65
+            }
+          }
+          geometry Box {
+            size 0.8 0.8 0.08
+          }
+        }
+      ]
+    }
+    Pose {
+      translation 0.34 -0.04 0.34
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.18 0.3 0.65
+            }
+          }
+          geometry Box {
+            size 0.08 0.56 0.08
+          }
+        }
+      ]
+    }
+    Pose {
+      translation -0.34 -0.04 0.34
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.18 0.3 0.65
+            }
+          }
+          geometry Box {
+            size 0.08 0.56 0.08
+          }
+        }
+      ]
+    }
+    Pose {
+      translation 0.34 -0.04 -0.34
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.18 0.3 0.65
+            }
+          }
+          geometry Box {
+            size 0.08 0.56 0.08
+          }
+        }
+      ]
+    }
+    Pose {
+      translation -0.34 -0.04 -0.34
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.18 0.3 0.65
+            }
+          }
+          geometry Box {
+            size 0.08 0.56 0.08
+          }
+        }
+      ]
+    }
+  ]
+}
+
+# Corner 3: CLOCK (bottom-left corner)
+Pose {
+  translation -8.2 0 -8.2
+  children [
+    Pose {
+      translation 0 1.8 0
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.95 0.95 0.95
+            }
+          }
+          geometry Cylinder {
+            radius 0.45
+            height 0.06
+          }
+        }
+      ]
+    }
+    Pose {
+      translation 0 0.9 0
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.25 0.25 0.25
+            }
+          }
+          geometry Box {
+            size 0.08 1.8 0.08
+          }
+        }
+      ]
+    }
+    Pose {
+      translation 0.12 1.8 0.0
+      rotation 0 1 0 0.9
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.1 0.1 0.1
+            }
+          }
+          geometry Box {
+            size 0.02 0.02 0.22
+          }
+        }
+      ]
+    }
+    Pose {
+      translation 0.0 1.8 -0.08
+      rotation 0 1 0 -0.2
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.1 0.1 0.1
+            }
+          }
+          geometry Box {
+            size 0.02 0.02 0.32
+          }
+        }
+      ]
+    }
+  ]
+}
+
+# Corner 4: DOOR (bottom-right corner)
+Pose {
+  translation 8.2 0 -8.2
+  children [
+    Pose {
+      translation 0 1.0 0
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.55 0.27 0.08
+            }
+          }
+          geometry Box {
+            size 1.0 2.0 0.08
+          }
+        }
+      ]
+    }
+    Pose {
+      translation 0.38 1.0 0.05
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.9 0.75 0.2
+            }
+          }
+          geometry Sphere {
+            radius 0.05
+          }
+        }
+      ]
+    }
+    Pose {
+      translation 0 2.05 0
+      children [
+        Shape {
+          appearance Appearance {
+            material Material {
+              diffuseColor 0.3 0.3 0.3
+            }
+          }
+          geometry Box {
+            size 1.15 0.08 0.1
+          }
+        }
+      ]
+    }
+  ]
+}
+
+DEF agent Create {
+  translation 0 0.0441865 0
+  rotation -0.66 0.53 0.53 1.97
+  controller "create3_base"
+  supervisor TRUE
+  bodySlot [
+    Solid {
+      translation 0 0 0.04
+      children [
+        Display {
+          width 100
+          height 100
+        }
+        Compass {
+        }
+        DEF camera Camera {
+          width 320
+          height 240
+          fieldOfView 1.3
+        }
+        DEF range-finder RangeFinder {
+          fieldOfView 6.28
+          width 720
+          height 1
+          projection "cylindrical"
+          maxRange 30
+        }
+      ]
+    }
+  ]
+}
+DirectionalLight {
+  direction 0.75 -1 0
+}
