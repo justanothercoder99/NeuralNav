@@ -28,7 +28,24 @@ class stats_collector:
             "spawn_method": None,
             "path_failure_ratio": None,
             "termination_reason": None,
-            "goal_reached": None
+            "goal_reached": None,
+            "active_scales": [],
+            "total_steps": 0,
+
+            "navigation_seed": None,
+            "goal_radius": None,
+
+            "initial_location": None,
+            "initial_heading_deg": None,
+
+            "final_location": None,
+            "final_goal_distance": None,
+            "minimum_goal_distance": None,
+
+            "decision_count": 0,
+            "navigation_decisions": [],
+
+            "frozen_weights_verified": False,
         }
 
     def update_stat(self, key, value):
@@ -71,7 +88,7 @@ class stats_collector:
         """
         filename = os.path.join(self.output_dir, f"{trial_id}.json")
         with open(filename, "w") as f:
-            json.dump(self.stats, f, indent=1)
+            json.dump(self.stats, f, indent=1, allow_nan=False)
         print(f"Saved stats for {trial_id} to {filename}")
 
     def finalize_and_save(self):
