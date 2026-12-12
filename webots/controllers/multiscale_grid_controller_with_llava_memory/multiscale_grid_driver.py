@@ -2394,33 +2394,74 @@ class Driver(Supervisor):
         return True
 
     def turn(self, angle: float, circle: bool = False):
-        """Rotates the robot by the specified angle.
+        """Rotate using wheel encoder feedback."""
 
-        Args:
-            angle (float): Rotation angle in radians. Positive for counterclockwise, negative for clockwise.
-            circle (bool, optional): If True, only right wheel moves, causing rotation around left wheel.
-                   If False, wheels move in opposite directions. Defaults to False.
-        """
+        angle = float(angle)
+
+        if abs(angle) < 1e-6:
+            self.stop()
+            return
+
+        # Stop previous movement and allow the robot to settle.
         self.stop()
         self.move()
+        self.sense()
+
+        # Capture encoder readings after stopping.
         l_offset = self.left_position_sensor.getValue()
         r_offset = self.right_position_sensor.getValue()
-        self.sense()
-        neg = -1.0 if (angle < 0.0) else 1.0
-        if circle:
-            self.left_motor.setVelocity(0)
-        else:
-            self.left_motor.setVelocity(neg * self.max_speed / 2)
-        self.right_motor.setVelocity(-neg * self.max_speed / 2)
+
+        direction = 1.0 if angle >= 0.0 else -1.0
+        target_angle = abs(angle)
+
+        # Use reduced speed for small angular corrections.
+        turn_speed = self.max_speed / 2.0
+
+        if target_angle <= np.deg2rad(15.0):
+            turn_speed = self.max_speed / 8.0
+
+        # Set the intended wheel velocities.
+        self.left_speed = (
+            0.0 if circle else direction * turn_speed
+        )
+        self.right_speed = -direction * turn_speed
+
+        self.move()
+
+        turn_start_time = self.getTime()
+        max_turn_duration = 10.0
+
         while True:
-            l = self.left_position_sensor.getValue() - l_offset
-            r = self.right_position_sensor.getValue() - r_offset
+            # Advance simulation before reading the encoders.
+            self.sense()
+
+            l = (
+                self.left_position_sensor.getValue()
+                - l_offset
+            )
+            r = (
+                self.right_position_sensor.getValue()
+                - r_offset
+            )
+
             dl = l * self.wheel_radius
             dr = r * self.wheel_radius
-            orientation = neg * (dl - dr) / self.axle_length
-            self.sense()
-            if not orientation < neg * angle:
+
+            orientation = (
+                direction * (dl - dr) / self.axle_length
+            )
+
+            # Stop immediately once the target is reached.
+            if orientation >= target_angle:
                 break
+
+            if (
+                self.getTime() - turn_start_time
+                >= max_turn_duration
+            ):
+                print("[TURN] Rotation timeout.")
+                break
+
         self.stop()
         self.sense()
 
