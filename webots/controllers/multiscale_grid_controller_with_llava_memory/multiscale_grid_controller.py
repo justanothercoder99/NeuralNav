@@ -1497,8 +1497,8 @@ if __name__ == "__main__":
     max_dist = 25
     plot_bvc = False
 
-    enable_ojas = False
-    enable_stdp = False
+    enable_ojas = True
+    enable_stdp = True
 
     # Multi-goal configuration for learning and exploitation
     multi_goal_config = {
@@ -1634,12 +1634,28 @@ if __name__ == "__main__":
             "max_dist": max_dist,
             "randomize_start_loc": randomize_start_loc,
             "scale_names": scale_names,
+
+            # Disable multimodal learning.
+            "llava_memory_config": {"enabled": False},
+
+            # Freeze spatial learning.
             "enable_ojas": False,
             "enable_stdp": False,
-            "run_time_hours": run_time_hours,
+            "td_learning": False,
+
+            # "run_time_hours": run_time_hours,
+            # Initial validation experiment.
+            "run_time_hours": 2.0,
+            "use_prox_mod": False,
             "num_loops": 1,
             "save_data": False,
-            "plot_bvc": plot_bvc
+            "plot_bvc": False,
+
+            # Keep frozen-network histories separate.
+            "hmaps_folder": (
+                "pkl/20x20_four_objects_realistic/"
+                "hmaps_frozen"
+            ),
         },
         "LEARN_LOCATIONS_COVERAGE": {
             "llava_memory_config": llava_memory_config,
@@ -1689,9 +1705,9 @@ if __name__ == "__main__":
             "scale_names": scale_names,
             "enable_ojas": False,
             "enable_stdp": False,
-            "run_time_hours": 5.0,  # High fallback time limit
+            "run_time_hours": 0.25,  # High fallback time limit
             "max_dist": max_dist,
-            "td_learning": td_learning,
+            "td_learning": False,
             "use_prox_mod": use_prox_mod,
             "plot_bvc": plot_bvc,
             "clear_files": False,
