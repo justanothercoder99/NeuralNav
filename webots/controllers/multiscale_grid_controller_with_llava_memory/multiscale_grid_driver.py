@@ -2466,12 +2466,13 @@ class Driver(Supervisor):
         self.sense()
 
     def stop(self):
-        """Stops the robot by setting both wheel velocities to zero.
+        """Stop both motors and synchronize stored velocity state."""
 
-        Sets both left and right motor velocities to 0, bringing the robot to a complete stop.
-        """
-        self.left_motor.setVelocity(0)
-        self.right_motor.setVelocity(0)
+        self.left_speed = 0.0
+        self.right_speed = 0.0
+
+        self.left_motor.setVelocity(0.0)
+        self.right_motor.setVelocity(0.0)
 
     def move(self):
         """Updates motor positions and velocities based on current speed settings.
