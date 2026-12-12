@@ -316,6 +316,34 @@ class Driver(Supervisor):
         self.rcns = []
         self.load_pcns(enable_ojas, enable_stdp)
         self.load_rcns()
+
+        if self.robot_mode in {
+            RobotMode.PLOTTING,
+            RobotMode.EXPLOIT_LOCATIONS_RANDOM,
+            RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO,
+        }:
+            for scale_def, pcn in zip(self.scales, self.pcns):
+                assert not pcn.enable_ojas, "Oja learning must be disabled"
+                assert not pcn.enable_stdp, "STDP learning must be disabled"
+
+                pcn.reset_activations()
+
+                print(
+                    f"[FROZEN] Scale: {scale_def['name']} | "
+                    f"Oja: {pcn.enable_ojas} | "
+                    f"STDP: {pcn.enable_stdp}"
+                )
+
+            # Prevent grid-cell normalization statistics from adapting.
+            for gcn in self.gcns:
+                if gcn is not None:
+                    gcn.min_max_updated = True
+            
+            self.frozen_weight_fingerprints = (
+                self._spatial_weight_fingerprints()
+            )
+
+
         self.llava_memory_adapter = None
         self.llava_memory = None
         memory_config = dict(llava_memory_config or {})
@@ -419,8 +447,8 @@ class Driver(Supervisor):
                 path,
                 scale_def,
                 num_grid_cells,
-                enable_ojas if enable_ojas else None,
-                enable_stdp if enable_stdp else None,
+                enable_ojas,
+                enable_stdp,
             )
 
             self.pcns.append(pcn)
@@ -495,6 +523,15 @@ class Driver(Supervisor):
             print(f"[DRIVER] Updated PCN for {path} - enable_ojas: {pcn.enable_ojas}, enable_stdp: {pcn.enable_stdp}")
 
         except (FileNotFoundError, pickle.UnpicklingError):
+            if self.robot_mode in {
+                RobotMode.PLOTTING,
+                RobotMode.EXPLOIT_LOCATIONS_RANDOM,
+                RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO,
+            }:
+                raise RuntimeError(
+                    f"Cannot load required trained PCN: {path}"
+                )
+
             print(f"[DRIVER] Initializing new PCN for {path}")
 
             # Get BVC parameters from scale definition
@@ -666,8 +703,14 @@ class Driver(Supervisor):
                     gcn = pickle.load(f)
                 print(f"[DRIVER] Loaded existing GCN from {path}")
             except (FileNotFoundError, pickle.UnpicklingError):
-                # Initialize new grid cell network with scale-specific parameters
-                print(f"[DRIVER] Initializing new GCN for scale {scale_idx}")
+                if self.robot_mode in {
+                    RobotMode.PLOTTING,
+                    RobotMode.EXPLOIT_LOCATIONS_RANDOM,
+                    RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO,
+                }:
+                    raise RuntimeError(
+                        f"Cannot load required trained GCN: {path}"
+                    )
 
                 # Extract grid cell parameters for module-based GCN
                 num_grid_cells = scale_def.get("num_grid_cells", 0)
