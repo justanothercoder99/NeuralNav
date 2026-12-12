@@ -605,6 +605,9 @@ def _run_simple_trials(mode, trial_config, **kwargs):
             # Run single trial
             _run_single_trial(bot, mode, trial_id, start_loc, None, stats_collector_instance, **trial_kwargs)
 
+    bot.stop()
+    bot.simulationSetMode(bot.SIMULATION_MODE_PAUSE)
+
 
 def _run_combination_trials(mode, trial_config, **kwargs):
     """Handle combination trial execution (start locations x target goals)"""
@@ -1438,10 +1441,6 @@ def run_bot(mode, **kwargs):
         _run_random_spawn_trials(mode, trial_config, **kwargs)
     else:
         raise ValueError(f"Unknown trial type: {trial_config['type']}")
-
-    # Pause the simulation
-    bot = Driver()
-    bot.simulationSetMode(bot.SIMULATION_MODE_PAUSE)
 
 #################################
 # Main Controller Entry Point
