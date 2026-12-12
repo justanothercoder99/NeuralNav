@@ -2600,6 +2600,106 @@ class Driver(Supervisor):
 
         self.step_count += 1
 
+    def diagnose_movement(self):
+        """Test motor execution independently of neural navigation."""
+
+        def report(label):
+            pos = self.robot.getField(
+                "translation"
+            ).getSFVec3f()
+
+            rotation = self.robot.getField(
+                "rotation"
+            ).getSFRotation()
+
+            orientation = np.asarray(
+                self.robot.getOrientation()
+            ).reshape(3, 3)
+
+            up_alignment = orientation[1, 2]
+
+            print(
+                f"[POSE_TEST] {label} | "
+                f"translation={pos} | "
+                f"rotation={rotation} | "
+                f"up_alignment={up_alignment:.4f}"
+            )
+
+            print(
+                f"[MOTOR_TEST] {label} | "
+                f"time={self.getTime():.2f}s | "
+                f"position=({pos[0]:.3f}, {pos[2]:.3f}) | "
+                f"heading={self.current_heading_deg:.1f} | "
+                f"left_encoder="
+                f"{self.left_position_sensor.getValue():.3f} | "
+                f"right_encoder="
+                f"{self.right_position_sensor.getValue():.3f} | "
+                f"bumpers={self.collided.cpu().tolist()} | "
+                f"distance={self.total_distance_traveled:.3f}"
+            )
+
+        self.stop()
+        self.sense()
+        report("INITIAL")
+
+        # Test 1: Straight-line movement.
+        print("[MOTOR_TEST] Testing forward movement")
+
+        for i in range(20):
+            self.forward()
+
+            if torch.any(self.collided):
+                report(f"COLLISION at forward step {i}")
+                break
+
+        self.stop()
+        self.sense()
+        report("AFTER FORWARD")
+
+        # Test 2: Encoder-based rotation.
+        print("[MOTOR_TEST] Testing 45-degree turn")
+
+        self.turn(np.deg2rad(45))
+        report("AFTER TURN")
+
+        # Test 3: Compass-based rotation.
+        target_heading = (
+            self.current_heading_deg + 90
+        ) % 360
+
+        print(
+            f"[MOTOR_TEST] Compass target: "
+            f"{target_heading:.1f}"
+        )
+
+        success = self.compass_based_turn_to_heading(
+            target_heading,
+            debug=True,
+        )
+
+        print(
+            f"[MOTOR_TEST] Compass turning success: "
+            f"{success}"
+        )
+
+        report("AFTER COMPASS TURN")
+
+        # Test 4: Forward movement after turning.
+        for i in range(20):
+            self.forward()
+
+            if torch.any(self.collided):
+                report(f"COLLISION at forward step {i}")
+                break
+
+        self.stop()
+        self.sense()
+        report("FINAL")
+
+        self.done = True
+
+        print("[MOTOR_TEST] Diagnostic complete")
+
     def get_actual_reward(self):
         """
         Computes the actual reward based on current distance to the goal.
