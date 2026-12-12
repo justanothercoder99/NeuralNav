@@ -988,6 +988,7 @@ class Driver(Supervisor):
                 self._update_coverage(robot_pos)
 
             self.update_hmaps(update_loc=True,
+                              update_hdn=True,
                               update_pcn=True,
                               update_gcn=True,
                               update_scale_priority=True if self.robot_mode == RobotMode.EXPLOIT else False,
@@ -1612,6 +1613,9 @@ class Driver(Supervisor):
         """
         # Get robot position for grid cell computation
         curr_pos = self.robot.getField("translation").getSFVec3f()
+        self.last_pcn_position = np.asarray(
+            curr_pos, dtype=np.float64
+        ).copy()
         position = [curr_pos[0], curr_pos[2]]  # [x, z]
 
         # Store grid cell activations
@@ -2577,12 +2581,17 @@ class Driver(Supervisor):
         - update_scale_priority (bool): Whether to update scale priority (dominant scale index).
         - update_prox (bool): Whether to update proximity values.
         """
+        if self.step_count >= self.num_steps:
+            return
         curr_pos = self.robot.getField("translation").getSFVec3f()
 
         if self.step_count < self.num_steps:
             # 1) Update agent location if requested
             if update_loc:
-                self.hmap_loc[self.step_count] = curr_pos
+                if update_pcn and hasattr(self, "last_pcn_position"):
+                    self.hmap_loc[self.step_count] = self.last_pcn_position
+                else:
+                    self.hmap_loc[self.step_count] = curr_pos
 
             # 2) Update head direction activations (Direct assignment)
             if update_hdn:
