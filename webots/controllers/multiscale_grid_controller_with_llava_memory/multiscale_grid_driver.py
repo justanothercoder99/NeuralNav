@@ -924,14 +924,16 @@ class Driver(Supervisor):
                 # self.forward()        
                 # break 
 
+            # 7) Check goal, update hmaps, forward
+            self.check_goal_reached()
+            if self.done:
+                return
+
             # 6) If collisions => turn away
             if torch.any(self.collided):
                 random_angle = np.random.uniform(-np.pi, np.pi)
                 self.turn(random_angle)
                 break
-
-            # 7) Check goal, update hmaps, forward
-            self.check_goal_reached()
 
             # Update coverage tracking if in LEARN_LOCATIONS_COVERAGE or PLOTTING_COVERAGE_AUTO mode
             if self.robot_mode in {RobotMode.LEARN_LOCATIONS_COVERAGE, RobotMode.LEARN_LOCATIONS_COVERAGE_AUTO,
@@ -1041,9 +1043,8 @@ class Driver(Supervisor):
         self.compute_pcn_activations()
         self.update_hmaps(update_loc=True, update_pcn=True, update_scale_priority=True)
         self.check_goal_reached()
-
-        if self.robot_mode in {RobotMode.EXPLOIT_LOCATIONS_RANDOM, RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO}:
-            self._update_distance_tracking()
+        if self.done:
+            return
 
         # Save old PCN activations for each scale (for TD learning)
         old_pcn_activations = [pcn.place_cell_activations.clone() for pcn in self.pcns]
@@ -1381,6 +1382,8 @@ class Driver(Supervisor):
         # 12) Execute Movement
         #-------------------------------------------------------------------
         self._execute_movement(self.action_heading_deg)
+        if self.done:
+            return
 
         #-------------------------------------------------------------------
         # 13) TD Learning Update for all scales
@@ -2351,6 +2354,8 @@ class Driver(Supervisor):
                 self.update_hmaps(update_loc=True, update_pcn=True, update_gcn=True)
                 self.forward()
                 self.check_goal_reached()
+                if self.done:
+                    return False
             return False
 
         # Record pre-movement position
@@ -2363,6 +2368,8 @@ class Driver(Supervisor):
             self.update_hmaps(update_loc=True, update_pcn=True, update_gcn=True)
             self.forward()
             self.check_goal_reached()
+            if self.done:
+                return False
 
             # Update rotation accumulator (kept for detection)
             if hasattr(self, 'last_heading_deg') and self.last_heading_deg is not None:
