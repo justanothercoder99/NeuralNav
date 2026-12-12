@@ -298,6 +298,8 @@ class Driver(Supervisor):
         # Motors / position sensors
         self.left_motor = self.getDevice("left wheel motor")
         self.right_motor = self.getDevice("right wheel motor")
+        self.stop()
+
         self.left_position_sensor = self.getDevice("left wheel sensor")
         self.left_position_sensor.enable(self.timestep)
         self.right_position_sensor = self.getDevice("right wheel sensor")
