@@ -117,6 +117,27 @@ class Driver(Supervisor):
         """
         # Supervisor basics
         self.robot = self.getFromDef("agent")
+
+        # Preserve the original upright robot pose.
+        if not hasattr(self, "_initial_robot_rotation"):
+            self._initial_robot_rotation = list(
+                self.robot.getField("rotation").getSFRotation()
+            )
+
+            self._initial_robot_height = float(
+                self.robot.getField("translation").getSFVec3f()[1]
+            )
+
+        print(
+            f"[SPAWN] Reference rotation: "
+            f"{self._initial_robot_rotation}"
+        )
+
+        print(
+            f"[SPAWN] Reference height: "
+            f"{self._initial_robot_height:.6f}"
+        )
+
         self.robot_mode = mode
         self.device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
         print(f"[DRIVER] Using device: {self.device}")
@@ -227,7 +248,7 @@ class Driver(Supervisor):
             while True:
                 candidate = [
                     random.uniform(-2.3, 2.3),
-                    0,
+                    self._initial_robot_height,
                     random.uniform(-2.3, 2.3)
                 ]
                 # Check against all goals in unified system
@@ -244,8 +265,17 @@ class Driver(Supervisor):
             self.robot.resetPhysics()
         else:
             if self.start_loc is not None:
-                self.robot.getField("translation").setSFVec3f([self.start_loc[0], 0, self.start_loc[1]])
+                self.robot.getField("translation").setSFVec3f([self.start_loc[0], self._initial_robot_height, self.start_loc[1]])
                 self.robot.resetPhysics()
+
+        if self.robot_mode in {
+            RobotMode.EXPLOIT_LOCATIONS_RANDOM,
+            RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO,
+        }:
+            self.robot.getField("rotation").setSFRotation(
+                self._initial_robot_rotation
+            )
+            self.robot.resetPhysics()
 
         # Initialize sensors
         self.compass = self.getDevice("compass")
