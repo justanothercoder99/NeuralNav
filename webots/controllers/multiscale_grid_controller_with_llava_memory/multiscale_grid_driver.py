@@ -987,10 +987,6 @@ class Driver(Supervisor):
                 robot_pos = [curr_pos[0], curr_pos[2]]  # [x, z] coordinates
                 self._update_coverage(robot_pos)
 
-            # Update distance tracking if in EXPLOIT_LOCATIONS_RANDOM mode
-            if self.robot_mode in {RobotMode.EXPLOIT_LOCATIONS_RANDOM, RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO}:
-                self._update_distance_tracking()
-
             self.update_hmaps(update_loc=True,
                               update_pcn=True,
                               update_gcn=True,
@@ -1559,6 +1555,7 @@ class Driver(Supervisor):
         """
         # Advance simulation one timestep
         self.step(self.timestep)
+        self._update_distance_tracking()
 
         # Get the latest boundary data from range finder
         boundaries = self.range_finder.getRangeImage()
@@ -1656,6 +1653,7 @@ class Driver(Supervisor):
 
         # Advance simulation one timestep
         self.step(self.timestep)
+        self._update_distance_tracking()
 
     ########################################### CHECK GOAL REACHED ###########################################
     def check_goal_reached(self):
