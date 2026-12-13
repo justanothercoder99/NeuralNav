@@ -15,6 +15,7 @@ import copy
 # Add root directory to python to be able to import
 import sys
 from pathlib import Path
+import hashlib
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]  # Moves two levels up
 sys.path.append(str(PROJECT_ROOT))  # Add project root to sys.path
@@ -1926,6 +1927,16 @@ class Driver(Supervisor):
             trial_elapsed_time = self.getTime() - self.trial_start_time
             if trial_elapsed_time >= 60 * self.run_time_minutes:
                 self.stop()
+                if self.robot_mode == RobotMode.PLOTTING:
+                    final_fingerprints = self._spatial_weight_fingerprints()
+
+                    if final_fingerprints != self.frozen_weight_fingerprints:
+                        raise RuntimeError(
+                            "Frozen-network validation failed: "
+                            "spatial synaptic weights changed."
+                        )
+
+                    print("[FROZEN] All PCN synaptic weights unchanged.")
                 is_plotting_mode = self.robot_mode in (RobotMode.PLOTTING, RobotMode.PLOTTING_AUTO)
                 self.save(include_pcn=not is_plotting_mode,
                         include_rcn=not is_plotting_mode,
@@ -2412,6 +2423,8 @@ class Driver(Supervisor):
 
     def _handle_random_goal_exploitation(self, goal):
         """Handle goal reached during EXPLOIT_LOCATIONS_RANDOM mode"""
+        self._verify_frozen_weights()
+
         if self.stats_collector:
             trial_time = self.getTime() - self.trial_start_time
 
@@ -2456,6 +2469,8 @@ class Driver(Supervisor):
 
     def _handle_random_exploitation_timeout(self):
         """Handle timeout during EXPLOIT_LOCATIONS_RANDOM mode"""
+        self._verify_frozen_weights()
+
         if self.stats_collector:
             trial_time = self.getTime() - self.trial_start_time
 
@@ -2577,6 +2592,47 @@ class Driver(Supervisor):
             s_start += 1
 
     ########################################### HELPER METHODS ###########################################
+
+    def _spatial_weight_fingerprints(self):
+        """Fingerprint learned spatial synaptic weights."""
+        fingerprints = {}
+
+        for scale_def, pcn in zip(self.scales, self.pcns):
+            scale_name = scale_def["name"]
+
+            for attr in ("w_in", "w_grid", "w_rec_tripartite"):
+                weights = getattr(pcn, attr, None)
+
+                if weights is None:
+                    continue
+
+                array = (
+                    weights.detach()
+                    .cpu()
+                    .contiguous()
+                    .numpy()
+                )
+
+                fingerprints[f"{scale_name}/{attr}"] = (
+                    hashlib.sha256(array.tobytes()).hexdigest()
+                )
+
+        return fingerprints
+    
+    def _verify_frozen_weights(self):
+        if not hasattr(self, "frozen_weight_fingerprints"):
+            raise RuntimeError(
+                "Frozen-network fingerprints were not initialized."
+            )
+
+        current = self._spatial_weight_fingerprints()
+
+        if current != self.frozen_weight_fingerprints:
+            raise RuntimeError(
+                "Spatial synaptic weights changed during exploitation."
+            )
+
+        print("[FROZEN] All PCN synaptic weights unchanged.")
 
     def manual_control(self):
         """Enables manual control of the robot using keyboard inputs.
