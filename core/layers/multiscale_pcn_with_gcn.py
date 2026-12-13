@@ -583,7 +583,81 @@ class MultiscalePlaceCellWithGrid:
 
         return place_cell_activations
 
-    def _compute_learned_turn_probabilities_batched(self, activations: torch.Tensor, current_directions: torch.Tensor, temperature: float = 1.0) -> torch.Tensor:
+    
+    @torch.no_grad()
+    def _compute_learned_turn_probabilities_batched(
+        self,
+        activations: torch.Tensor,
+        current_directions: torch.Tensor,
+        temperature: float = 1.0,
+    ) -> torch.Tensor:
+        """
+        Compute learned turn probabilities without materializing
+        recurrent matrices for individual trajectories.
+
+        activations:        (batch_size, num_pc)
+        current_directions: (batch_size,)
+        returns:            (batch_size, 3)
+        """
+
+        batch_size = activations.shape[0]
+
+        turn_options = torch.tensor(
+            [-1, 0, 1],
+            dtype=torch.long,
+            device=activations.device,
+        )
+
+        # Candidate directions for left, straight and right.
+        next_dirs = (
+            current_directions.unsqueeze(1)
+            + turn_options.unsqueeze(0)
+        ) % self.n_hd
+
+        transition_strengths = torch.empty(
+            (batch_size, 3),
+            dtype=activations.dtype,
+            device=activations.device,
+        )
+
+        # Group candidate transitions by head direction.
+        for direction in range(self.n_hd):
+
+            trajectory_indices, option_indices = torch.where(
+                next_dirs == direction
+            )
+
+            if trajectory_indices.numel() == 0:
+                continue
+
+            # Gather only activation vectors, not recurrent matrices.
+            selected_activations = activations.index_select(
+                0, trajectory_indices
+            )
+
+            # Reuse the existing directional connectivity matrix.
+            weights = self.w_rec_tripartite[direction]
+
+            # Equivalent to W @ activation for every trajectory.
+            transition_activations = torch.matmul(
+                selected_activations,
+                weights.transpose(0, 1),
+            )
+
+            strengths = transition_activations.sum(dim=1)
+
+            # Restore original trajectory and turn-option ordering.
+            transition_strengths[
+                trajectory_indices,
+                option_indices,
+            ] = strengths
+
+        turn_logits = transition_strengths / temperature
+
+        return torch.softmax(turn_logits, dim=1)
+
+
+    def _compute_learned_turn_probabilities_batched_reference(self, activations: torch.Tensor, current_directions: torch.Tensor, temperature: float = 1.0) -> torch.Tensor:
         """Compute turn probabilities for batched trajectories using learned W_rec weights.
 
         Args:
@@ -626,7 +700,85 @@ class MultiscalePlaceCellWithGrid:
 
         return turn_probs
 
-    def preplay_from_state_batched(self, starting_activations: torch.Tensor, directions: torch.Tensor, num_steps: int = 1) -> torch.Tensor:
+    
+    @torch.no_grad()
+    def preplay_from_state_batched(
+        self,
+        starting_activations: torch.Tensor,
+        directions: torch.Tensor,
+        num_steps: int = 1,
+    ) -> torch.Tensor:
+        """
+        Perform batched preplay using shared directional weights.
+
+        Avoids allocating a recurrent weight matrix for every
+        sampled trajectory.
+
+        starting_activations: (batch_size, num_pc)
+        directions:           (batch_size,)
+        returns:              (batch_size, num_pc)
+        """
+
+        place_cell_activations = starting_activations.clone()
+
+        # Directions remain constant within this function call.
+        direction_groups = []
+
+        for direction in range(self.n_hd):
+
+            indices = torch.where(
+                directions == direction
+            )[0]
+
+            if indices.numel() > 0:
+                direction_groups.append(
+                    (direction, indices)
+                )
+
+        for _ in range(num_steps):
+
+            previous_activations = place_cell_activations
+
+            updated_activations = torch.empty_like(
+                previous_activations
+            )
+
+            for direction, indices in direction_groups:
+
+                selected_activations = (
+                    previous_activations.index_select(
+                        0, indices
+                    )
+                )
+
+                weights = self.w_rec_tripartite[direction]
+
+                # Direction-specific recurrent prediction.
+                predicted = torch.matmul(
+                    selected_activations,
+                    weights.transpose(0, 1),
+                )
+
+                # Preserve the original preplay dynamics.
+                predicted = predicted - selected_activations
+
+                predicted = torch.tanh(
+                    torch.relu(predicted)
+                )
+
+                # Restore original trajectory ordering.
+                updated_activations.index_copy_(
+                    0,
+                    indices,
+                    predicted,
+                )
+
+            place_cell_activations = updated_activations
+
+        return place_cell_activations
+
+
+    def preplay_from_state_batched_reference(self, starting_activations: torch.Tensor, directions: torch.Tensor, num_steps: int = 1) -> torch.Tensor:
         """Perform batched preplay starting from multiple activation states.
 
         This is an optimized version that processes multiple trajectories in parallel,
