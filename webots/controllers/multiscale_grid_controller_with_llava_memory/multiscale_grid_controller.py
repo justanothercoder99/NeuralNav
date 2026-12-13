@@ -68,6 +68,10 @@ def save_trial_parameters(world_name, trial_id, mode, **kwargs):
         # Standard mode: pkl/{world_name}/
         save_folder = os.path.join(Path(__file__).resolve().parent, "pkl", world_name)
 
+    parameters_folder = kwargs.get("parameters_folder")
+
+    if parameters_folder is not None:
+        save_folder = parameters_folder
     os.makedirs(save_folder, exist_ok=True)
 
     # Get scale names and compile scale definitions
@@ -112,11 +116,15 @@ def save_trial_parameters(world_name, trial_id, mode, **kwargs):
             "auto_trial_name": kwargs.get("auto_trial_name"),
             "num_auto_trials": kwargs.get("num_auto_trials"),
             "current_auto_trial": kwargs.get("current_auto_trial"),
-        }
+        },
+        "navigation_seed": kwargs.get("navigation_seed"),
     }
 
     # Save to JSON file
-    filename = f"{trial_id}_parameters.json"
+    if mode == RobotMode.PLOTTING:
+        filename = f"{trial_id}_frozen_parameters.json"
+    else:
+        filename = f"{trial_id}_parameters.json"
     filepath = os.path.join(save_folder, filename)
 
     with open(filepath, 'w') as f:
@@ -670,97 +678,171 @@ def _run_combination_trials(mode, trial_config, **kwargs):
                 # Run single trial
                 _run_single_trial(bot, mode, trial_id, start_loc, target_goal, stats_collector_instance, **trial_kwargs)
 
+    bot.stop()
+    bot.simulationSetMode(bot.SIMULATION_MODE_PAUSE)
 
-def _run_random_spawn_trials(mode, trial_config, **kwargs):
-    """Handle random spawn trial execution with path planning"""
-    trials_per_goal = trial_config["trials_per_goal"]
-    save_data = kwargs.get("save_data", False)
+def load_or_create_navigation_manifest(
+    world_name,
+    goals,
+    trials_per_goal,
+    min_spawn_distance,
+    wall_clearance,
+    path_failure_ratio,
+    run_time_hours,
+    manifest_path,
+    spawn_seed=42,
+):
+    """Create or reuse a fixed navigation benchmark."""
 
-    # Get path planning parameters
-    min_spawn_distance = kwargs.get("min_spawn_distance", 6.0)
-    wall_clearance = kwargs.get("wall_clearance", 0.5)
-    path_failure_ratio = kwargs.get("path_failure_ratio", 10.0)
+    manifest_path = Path(manifest_path)
 
-    bot = Driver()
-    world_name = get_world_name(bot)
+    config = {
+        "world_name": world_name,
+        "goals": [
+            {
+                "name": g["name"],
+                "location": list(g["location"]),
+                "radius": float(g["radius"]),
+            }
+            for g in goals
+        ],
+        "trials_per_goal": trials_per_goal,
+        "min_spawn_distance": min_spawn_distance,
+        "wall_clearance": wall_clearance,
+        "path_failure_ratio": path_failure_ratio,
+        "run_time_hours": run_time_hours,
+        "spawn_seed": spawn_seed,
+        "initial_orientation": "original_world_pose",
+    }
 
-    # Get goals from goal config
-    goal_config = kwargs.get("goal_config", {})
-    goals = goal_config.get("goals", [])
+    if manifest_path.exists():
+        with open(manifest_path, "r") as f:
+            manifest = json.load(f)
 
-    print(f"[RANDOM_SPAWN] Generating spawn locations and paths for {len(goals)} goals")
+        if manifest["config"] != config:
+            raise ValueError(
+                "Existing benchmark configuration differs. "
+                "Use a new manifest for a different experiment."
+            )
 
-    # Generate spawn locations using path planning module
-    spawn_locations = generate_spawn_locations(
-        world_name=world_name,
-        goals=goals,
-        trials_per_goal=trials_per_goal,
-        min_spawn_distance=min_spawn_distance,
-        wall_clearance=wall_clearance
-    )
+        print(f"[BENCHMARK] Loaded {manifest_path}")
 
-    # Create spawn/goal combinations for path calculation
-    combinations = []
-    for goal in goals:
-        goal_name = goal["name"]
-        goal_spawns = spawn_locations.get(goal_name, [])
-        for i, spawn_pos in enumerate(goal_spawns):
-            combinations.append({
-                "start": spawn_pos,
-                "goal": goal,
-                "trial_number": i + 1,
-                "goal_name": goal_name
+    else:
+        random.seed(spawn_seed)
+
+        spawn_locations = generate_spawn_locations(
+            world_name=world_name,
+            goals=goals,
+            trials_per_goal=trials_per_goal,
+            min_spawn_distance=min_spawn_distance,
+            wall_clearance=wall_clearance,
+        )
+
+        combinations = []
+
+        for goal in goals:
+            spawns = spawn_locations.get(goal["name"], [])
+
+            if len(spawns) != trials_per_goal:
+                raise RuntimeError(
+                    f"Insufficient spawns for {goal['name']}"
+                )
+
+            for i, spawn in enumerate(spawns, start=1):
+                combinations.append({
+                    "start": [float(v) for v in spawn],
+                    "goal": goal,
+                    "trial_number": i,
+                    "goal_name": goal["name"],
+                })
+
+        path_results = calculate_optimal_paths(
+            world_name,
+            combinations,
+            wall_clearance,
+        )
+
+        if len(path_results) != len(combinations):
+            raise RuntimeError("Path result count mismatch")
+
+        trials = []
+
+        for i, (combo, result) in enumerate(
+            zip(combinations, path_results)
+        ):
+            if (
+                not result["success"]
+                or not math.isfinite(result["distance"])
+                or result["distance"] <= 0
+            ):
+                raise RuntimeError(
+                    f"Invalid reference path for "
+                    f"{combo['goal_name']} "
+                    f"trial {combo['trial_number']}"
+                )
+
+            trials.append({
+                "trial_id": (
+                    f"trial_{combo['trial_number']}"
+                    f"_goal_{combo['goal_name']}_random"
+                ),
+                "goal_name": combo["goal_name"],
+                "trial_number": combo["trial_number"],
+                "start": combo["start"],
+                "goal_location": list(
+                    combo["goal"]["location"]
+                ),
+                "goal_radius": float(
+                    combo["goal"]["radius"]
+                ),
+                "optimal_path_distance": float(
+                    result["distance"]
+                ),
+                "reference_path": [
+                    [float(v) for v in point]
+                    for point in result["path"]
+                ],
+                "navigation_seed": 10000 + i,
             })
 
-    # Calculate optimal paths for all combinations
-    path_results = calculate_optimal_paths(world_name, combinations, wall_clearance)
+        manifest = {
+            "version": 1,
+            "config": config,
+            "trials": trials,
+        }
 
-    # Setup stats collection
-    if save_data:
-        scale_names = kwargs.get("scale_names", [])
-        scale_name_str = "_".join(scale_names)
-        # Use stats_random instead of stats
-        stats_folder = os.path.join(
-            PROJECT_ROOT, "analysis", "stats_random", world_name, scale_name_str, "JSON"
+        manifest_path.parent.mkdir(
+            parents=True, exist_ok=True
         )
-        os.makedirs(stats_folder, exist_ok=True)
 
-        # Create paths visualization folder and generate plots if enabled
-        generate_plots = kwargs.get("generate_path_plots", True)
-        if generate_plots:
-            paths_folder = os.path.join(
-                PROJECT_ROOT, "analysis", "stats_random", world_name, scale_name_str, "paths"
-            )
-            os.makedirs(paths_folder, exist_ok=True)
+        with open(manifest_path, "w") as f:
+            json.dump(manifest, f, indent=2, allow_nan=False)
 
-            # Generate and save path visualizations
-            print("[RANDOM_SPAWN] Generating path visualizations...")
-            save_path_visualizations(
-                world_name=world_name,
-                combinations=combinations,
-                path_results=path_results,
-                output_dir=paths_folder,
-                wall_clearance=wall_clearance,
-                min_spawn_distance=min_spawn_distance
-            )
-        else:
-            print("[RANDOM_SPAWN] Path plot generation disabled, skipping visualizations...")
-            paths_folder = None
+        print(f"[BENCHMARK] Saved {manifest_path}")
 
-        # Create hmaps folder
-        hmaps_folder = os.path.join(
-            PROJECT_ROOT, "analysis", "stats_random", world_name, scale_name_str, "hmaps"
-        )
-        os.makedirs(hmaps_folder, exist_ok=True)
+    trials = manifest["trials"]
+    expected = len(goals) * trials_per_goal
 
-        stats_collector_instance = stats_collector(output_dir=stats_folder)
-    else:
-        stats_collector_instance = None
-        paths_folder = None
+    if len(trials) != expected:
+        raise RuntimeError("Incorrect benchmark trial count")
 
-    print(f"[RANDOM_SPAWN] Running {len(combinations)} trials")
+    ids = [t["trial_id"] for t in trials]
+    if len(set(ids)) != expected:
+        raise RuntimeError("Duplicate benchmark trial IDs")
 
-    # Execute trials using single-trial pattern
+    for goal in goals:
+        group = [
+            t for t in trials
+            if t["goal_name"] == goal["name"]
+        ]
+
+        if len(group) != trials_per_goal:
+            raise RuntimeError("Incorrect per-goal trial count")
+
+        if len({tuple(t["start"]) for t in group}) != len(group):
+            raise RuntimeError("Duplicate starting positions")
+
+    return manifest
     successful_trials = 0
     for i, (combination, path_result) in enumerate(zip(combinations, path_results)):
         if not path_result["success"]:
