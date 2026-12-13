@@ -2036,5 +2036,16 @@ if __name__ == "__main__":
     mode_enum = MODES_MAP[SELECTED_MODE]
     params = MODE_PARAMS[SELECTED_MODE]
 
+    if os.environ.get(
+        "NEURALNAV_PROFILE_MEMORY", "0"
+    ) == "1":
+
+        random.seed(42)
+        np.random.seed(42)
+        torch.manual_seed(42)
+
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(42)
+
     # Now call run_bot with all parameters from the dictionary
     run_bot(mode_enum, **params)

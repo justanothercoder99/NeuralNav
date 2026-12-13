@@ -12,6 +12,10 @@ import random
 import math
 import copy
 
+import json
+import time
+import psutil
+
 # Add root directory to python to be able to import
 import sys
 from pathlib import Path
@@ -80,6 +84,114 @@ class Driver(Supervisor):
         goal_location (List[float]): Target [x,y] coordinates.
         expected_reward (float): Predicted reward at current state.
     """
+    def _initialize_memory_profiler(self):
+        """Initialize optional GPU and system RAM profiling."""
+
+        self.profile_memory = (
+            os.environ.get("NEURALNAV_PROFILE_MEMORY", "0") == "1"
+        )
+
+        self.profile_process = (
+            psutil.Process(os.getpid())
+            if self.profile_memory
+            else None
+        )
+
+        self.profile_start_wall_time = time.perf_counter()
+        self.profile_last_step = -1
+        self.profile_preplay_count = 0
+        self.profile_path = None
+
+        if not self.profile_memory:
+            return
+
+        profile_dir = (
+            PROJECT_ROOT
+            / "analysis_outputs"
+            / "spatial_gpu_profile"
+        )
+
+        profile_dir.mkdir(parents=True, exist_ok=True)
+
+        run_id = time.time_ns()
+
+        self.profile_path = profile_dir / (
+            f"{self.robot_mode.name.lower()}_"
+            f"{self.history_device.type}_"
+            f"{run_id}.jsonl"
+        )
+
+        print(f"[MEMORY] Profiling output: {self.profile_path}")
+
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+            torch.cuda.reset_peak_memory_stats(self.device)
+
+        self._profile_memory_snapshot("initial")
+
+    def _profile_memory_snapshot(self, stage):
+        """Record memory usage without modifying model state."""
+
+        if not getattr(self, "profile_memory", False):
+            return
+
+        GIB = 1024 ** 3
+
+        record = {
+            "stage": stage,
+            "mode": self.robot_mode.name,
+            "history_device": str(self.history_device),
+            "step": int(getattr(self, "step_count", 0)),
+            "simulation_time": float(self.getTime()),
+            "wall_elapsed_seconds": (
+                time.perf_counter() - self.profile_start_wall_time
+            ),
+            "process_rss_gib": (
+                self.profile_process.memory_info().rss / GIB
+            ),
+            "system_available_ram_gib": (
+                psutil.virtual_memory().available / GIB
+            ),
+        }
+
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+
+            free, total = torch.cuda.mem_get_info(self.device)
+
+            record.update({
+                "gpu_allocated_gib": (
+                    torch.cuda.memory_allocated(self.device) / GIB
+                ),
+                "gpu_reserved_gib": (
+                    torch.cuda.memory_reserved(self.device) / GIB
+                ),
+                "gpu_peak_allocated_gib": (
+                    torch.cuda.max_memory_allocated(self.device) / GIB
+                ),
+                "gpu_peak_reserved_gib": (
+                    torch.cuda.max_memory_reserved(self.device) / GIB
+                ),
+                "gpu_free_gib": free / GIB,
+                "gpu_total_gib": total / GIB,
+                "gpu_device_used_gib": (total - free) / GIB,
+            })
+
+        with self.profile_path.open("a") as f:
+            f.write(
+                json.dumps(record, allow_nan=False) + "\n"
+            )
+
+        print(
+            f"[MEMORY] {stage} | "
+            f"step={record['step']} | "
+            f"allocated={record.get('gpu_allocated_gib', 0):.3f} GiB | "
+            f"reserved={record.get('gpu_reserved_gib', 0):.3f} GiB | "
+            f"free={record.get('gpu_free_gib', 0):.3f} GiB | "
+            f"RAM RSS={record['process_rss_gib']:.3f} GiB",
+            flush=True,
+        )
+
     def initialization(
         self,
         mode: RobotMode = RobotMode.PLOTTING,
@@ -143,6 +255,36 @@ class Driver(Supervisor):
         self.device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
         print(f"[DRIVER] Using device: {self.device}")
         self.dtype = torch.float32
+
+        # History storage can be changed independently of neural computation.
+        history_device_name = os.environ.get(
+            "NEURALNAV_HISTORY_DEVICE",
+            "cpu",
+        ).lower()
+
+        if history_device_name not in {"cpu", "cuda"}:
+            raise ValueError(
+                "NEURALNAV_HISTORY_DEVICE must be cpu or cuda."
+            )
+
+        if history_device_name == "cuda" and self.device.type != "cuda":
+            raise RuntimeError(
+                "CUDA history storage requested but CUDA is unavailable."
+            )
+
+        self.history_device = (
+            self.device
+            if history_device_name == "cuda"
+            else torch.device("cpu")
+        )
+
+        print(
+            f"[DRIVER] Neural computation: {self.device} | "
+            f"History storage: {self.history_device}"
+        )
+
+        self.step_count = 0
+        self._initialize_memory_profiler()
 
         # Determine or set world name
         if world_name is None:
@@ -313,12 +455,17 @@ class Driver(Supervisor):
             self.clear()
 
         # Load or init Grid Cell Networks / PCNs / RCNs
+        self._profile_memory_snapshot("before_spatial_networks")
         self.gcns = []
         self.init_grid_cell_networks()
+        self._profile_memory_snapshot("after_gcn_loading")
+
         self.pcns = []
         self.rcns = []
         self.load_pcns(enable_ojas, enable_stdp)
+        self._profile_memory_snapshot("after_pcns_loading")
         self.load_rcns()
+        self._profile_memory_snapshot("after_rcns_loading")
 
         if self.robot_mode in {
             RobotMode.PLOTTING,
@@ -347,6 +494,7 @@ class Driver(Supervisor):
             )
 
 
+        self._profile_memory_snapshot("before_llava_adapter")
         self.llava_memory_adapter = None
         self.llava_memory = None
         memory_config = dict(llava_memory_config or {})
@@ -359,6 +507,7 @@ class Driver(Supervisor):
                 self, memory_config, exploitation=self.robot_mode == RobotMode.EXPLOIT_LOCATIONS_RANDOM,
             )
             self.llava_memory = self.llava_memory_adapter.orchestrator
+        self._profile_memory_snapshot("after_llava_adapter")
         print(f"[DRIVER] Using PCNs: {[f'pcn_scale_{scale_def['scale_index']}.pkl' for scale_def in self.scales]}")
         print(f"[DRIVER] Using RCNs: {[f'rcn_scale_{scale_def['scale_index']}.pkl' for scale_def in self.scales]}")
 
@@ -368,33 +517,99 @@ class Driver(Supervisor):
         # Initialize alpha as a tensor of zeros with the same length as the number of scales
         self.alpha = torch.zeros(len(self.scales), dtype=self.dtype, device=self.device)
 
-        self.hmap_scale_priority = torch.zeros(self.num_steps, device="cuda", dtype=torch.float32)
-
-        # Prep for logging
-        self.hmap_loc = np.zeros((self.num_steps, 3))
-        self.hmap_hdn = torch.zeros((self.num_steps, self.n_hd), device="cpu", dtype=torch.float32)
-        self.hmap_prox = torch.zeros((self.num_steps,), device="cuda", dtype=torch.float32)
-        self.hmap_scale_priority = torch.zeros(
-            (self.num_steps, len(self.scales)),  # row per step, col per scale
-            device="cuda", 
-            dtype=torch.float32
+        self._profile_memory_snapshot("before_history_allocation")
+        # Location history remains a NumPy array on CPU.
+        self.hmap_loc = np.zeros(
+            (self.num_steps, 3),
+            dtype=np.float64,
         )
 
-        # For multi-scale place cell logs
+        # Head direction history was already on CPU.
+        self.hmap_hdn = torch.zeros(
+            (self.num_steps, self.n_hd),
+            device="cpu",
+            dtype=torch.float32,
+        )
+
+        # Proximity history.
+        self.hmap_prox = torch.zeros(
+            self.num_steps,
+            device=self.history_device,
+            dtype=torch.float32,
+        )
+
+        # Scale-priority history.
+        self.hmap_scale_priority = torch.zeros(
+            (self.num_steps, len(self.scales)),
+            device=self.history_device,
+            dtype=torch.float32,
+        )
+
+        # Multiscale place-cell activation histories.
         self.hmap_pcn_activities = []
+
         for scale_def in self.scales:
             n_pc = scale_def["num_pc"]
+
             self.hmap_pcn_activities.append(
-                torch.zeros((self.num_steps, n_pc), device=self.device, dtype=torch.float32)
+                torch.zeros(
+                    (self.num_steps, n_pc),
+                    device=self.history_device,
+                    dtype=torch.float32,
+                )
             )
 
-        # For multi-scale grid cell logs
+        # Multiscale grid-cell activation histories.
         self.hmap_gcn_activities = []
+
         for scale_def in self.scales:
             n_gc = scale_def.get("num_grid_cells", 0)
+
             self.hmap_gcn_activities.append(
-                torch.zeros((self.num_steps, n_gc), device=self.device, dtype=torch.float32)
+                torch.zeros(
+                    (self.num_steps, n_gc),
+                    device=self.history_device,
+                    dtype=torch.float32,
+                )
             )
+
+        # Report actual history buffer sizes.
+        history_tensors = [
+            self.hmap_hdn,
+            self.hmap_prox,
+            self.hmap_scale_priority,
+            *self.hmap_pcn_activities,
+            *self.hmap_gcn_activities,
+        ]
+
+        cpu_history_bytes = self.hmap_loc.nbytes
+        gpu_history_bytes = 0
+
+        for tensor in history_tensors:
+
+            tensor_bytes = (
+                tensor.numel() * tensor.element_size()
+            )
+
+            if tensor.device.type == "cuda":
+                gpu_history_bytes += tensor_bytes
+            else:
+                cpu_history_bytes += tensor_bytes
+
+        print(
+            f"[HISTORY] Capacity: {self.num_steps} rows"
+        )
+
+        print(
+            f"[HISTORY] CPU buffers: "
+            f"{cpu_history_bytes / 1024**3:.4f} GiB"
+        )
+
+        print(
+            f"[HISTORY] GPU buffers: "
+            f"{gpu_history_bytes / 1024**3:.4f} GiB"
+        )
+        self._profile_memory_snapshot("after_history_allocation")
 
         self.directional_reward_estimates = torch.zeros(self.n_hd, device=self.device) 
 
@@ -427,6 +642,7 @@ class Driver(Supervisor):
         # For EXPLOIT_LOCATIONS_RANDOM, load goal-specific RCNs
         if self.robot_mode in {RobotMode.EXPLOIT_LOCATIONS_RANDOM, RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO} and hasattr(self, 'active_goal_name'):
             self._load_goal_specific_rcns(self.active_goal_name)
+            self._profile_memory_snapshot("after_goal_rcn_loading")
 
         self.plot_bvc = plot_bvc
 
@@ -496,6 +712,7 @@ class Driver(Supervisor):
                     float(initial_heading),
                 )
         print(f"[DRIVER] Trial started at simulation time: {self.trial_start_time:.1f}s")
+        self._profile_memory_snapshot("initialization_complete")
 
     ##########################################################################
     #                           PCN / RCN LOADING                            #
@@ -997,31 +1214,105 @@ class Driver(Supervisor):
 
     def run(self):
         print(f"[DRIVER] Starting robot in {self.robot_mode}")
+
         if self.multi_goal_mode:
-            print(f"[DRIVER] Multi-goal mode with {len(self.goals)} goals")
+            print(
+                f"[DRIVER] Multi-goal mode "
+                f"with {len(self.goals)} goals"
+            )
+
             for goal in self.goals:
-                status = "ACTIVE" if goal.get("active", False) else "inactive"
-                print(f"[DRIVER] Goal: {goal['name']} at {goal['location']} [{status}]")
+                status = (
+                    "ACTIVE"
+                    if goal.get("active", False)
+                    else "inactive"
+                )
+
+                print(
+                    f"[DRIVER] Goal: {goal['name']} "
+                    f"at {goal['location']} [{status}]"
+                )
+
         else:
-            print(f"[DRIVER] Single goal at {self.goal_location}")
+            print(
+                f"[DRIVER] Single goal at "
+                f"{self.goal_location}"
+            )
+
+        profile_row_limit = int(
+            os.environ.get(
+                "NEURALNAV_PROFILE_MAX_ROWS",
+                "0",
+            )
+        )
+
+        if profile_row_limit > 0:
+            if (
+                not self.profile_memory
+                or self.robot_mode != RobotMode.PLOTTING
+            ):
+                raise RuntimeError(
+                    "Profile row limit is only supported "
+                    "in memory-profiled PLOTTING mode."
+                )
+
+            if profile_row_limit > self.num_steps:
+                raise ValueError(
+                    "Profile row limit exceeds history capacity."
+                )
 
         while not self.done:
+
+            # Profiling-only termination.
+            if (
+                profile_row_limit > 0
+                and self.step_count >= profile_row_limit
+            ):
+                self.stop()
+
+                self._profile_memory_snapshot(
+                    "profile_recording_complete"
+                )
+
+                self._verify_frozen_weights()
+
+                self.save(
+                    include_pcn=False,
+                    include_rcn=False,
+                    include_gcn=False,
+                    include_hmaps=True,
+                )
+
+                self.done = True
+                break
+
+            # Existing mode-specific execution.
             if self.robot_mode == RobotMode.MANUAL_CONTROL:
                 self.manual_control()
-            elif self.robot_mode in (RobotMode.LEARN_OJAS,
-                                      RobotMode.LEARN_HEBB,
-                                      RobotMode.DMTP,
-                                      RobotMode.PLOTTING,
-                                      RobotMode.PLOTTING_AUTO,
-                                      RobotMode.PLOTTING_COVERAGE_AUTO,
-                                      RobotMode.LEARN_LOCATIONS_COVERAGE,
-                                      RobotMode.LEARN_LOCATIONS_COVERAGE_AUTO):
+
+            elif self.robot_mode in (
+                RobotMode.LEARN_OJAS,
+                RobotMode.LEARN_HEBB,
+                RobotMode.DMTP,
+                RobotMode.PLOTTING,
+                RobotMode.PLOTTING_AUTO,
+                RobotMode.PLOTTING_COVERAGE_AUTO,
+                RobotMode.LEARN_LOCATIONS_COVERAGE,
+                RobotMode.LEARN_LOCATIONS_COVERAGE_AUTO,
+            ):
                 self.explore()
-            elif self.robot_mode in (RobotMode.EXPLOIT, RobotMode.EXPLOIT_LOCATIONS_RANDOM, RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO):
+
+            elif self.robot_mode in (
+                RobotMode.EXPLOIT,
+                RobotMode.EXPLOIT_LOCATIONS_RANDOM,
+                RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO,
+            ):
                 self.exploit()
+
             else:
                 print("Unknown state. Exiting...")
                 break
+
 
     ########################################### EXPLORE ###########################################
 
@@ -1469,6 +1760,18 @@ class Driver(Supervisor):
         #-------------------------------------------------------------------
         # 7) Call hierarchical preplay (sampling mode)
         #-------------------------------------------------------------------
+        if self.profile_memory:
+            self.profile_preplay_count += 1
+
+            profile_this_preplay = (
+                self.profile_preplay_count <= 3
+                or self.profile_preplay_count % 20 == 0
+            )
+
+            if profile_this_preplay:
+                self._profile_memory_snapshot(
+                    "before_preplay"
+                )
         (final_direction_deg, expected_value, combined_vector,
          discounted_returns, direction_vectors, joint_probs, trajectory_metadata, scale_entropies, sampling_variances) = self.pcns[0].hierarchical_multiscale_preplay_sampling(
             scales_data=scales_data,
@@ -1488,6 +1791,10 @@ class Driver(Supervisor):
             sampling_temperature=sampling_temperature,
             debug=debug_enabled
         )
+        if self.profile_memory and profile_this_preplay:
+            self._profile_memory_snapshot(
+                "after_preplay"
+            )
         decision_type = "weighted_preplay"
         selected_scale = None
 
@@ -2956,102 +3263,194 @@ class Driver(Supervisor):
 
         return path_length
 
-    def update_hmaps(self,
-                    update_loc=False,
-                    update_hdn=False,
-                    update_pcn=False,
-                    update_gcn=False,
-                    update_scale_priority=False,
-                    update_prox=False):
+    
+    @torch.no_grad()
+    def update_hmaps(
+        self,
+        update_loc=False,
+        update_hdn=False,
+        update_pcn=False,
+        update_gcn=False,
+        update_scale_priority=False,
+        update_prox=False,
+    ):
         """
-        Store agent position, head direction activations, place cell activations,
-        grid cell activations, scale priority (previously alpha), and proximity values.
+        Record spatial and neural histories.
 
-        Parameters:
-        - update_loc (bool): Whether to update agent location history.
-        - update_hdn (bool): Whether to update head direction activations.
-        - update_pcn (bool): Whether to update place cell activations.
-        - update_gcn (bool): Whether to update grid cell activations.
-        - update_scale_priority (bool): Whether to update scale priority (dominant scale index).
-        - update_prox (bool): Whether to update proximity values.
+        Neural computation remains on self.device.
+        History storage uses self.history_device.
         """
+
         if self.step_count >= self.num_steps:
             return
-        curr_pos = self.robot.getField("translation").getSFVec3f()
 
-        if self.step_count < self.num_steps:
-            # 1) Update agent location if requested
-            if update_loc:
-                if update_pcn and hasattr(self, "last_pcn_position"):
-                    self.hmap_loc[self.step_count] = self.last_pcn_position
-                else:
-                    self.hmap_loc[self.step_count] = curr_pos
+        row = self.step_count
 
-            # 2) Update head direction activations (Direct assignment)
-            if update_hdn:
-                self.hmap_hdn[self.step_count] = self.hd_activations
+        def copy_to_history(destination, source):
+            """
+            Copy current activation values into a history row.
 
-            # 3) Dynamically resize hmap_pcn_activities if needed
-            if update_pcn and len(self.hmap_pcn_activities) != len(self.pcn_activations_list):
-                self.hmap_pcn_activities = [
-                    torch.zeros((self.num_steps, act.shape[0]), device="cuda", dtype=torch.float32)
-                    for act in self.pcn_activations_list
-                ]
+            Explicitly detach from any computation graph and
+            ensure the device and dtype match the destination.
+            """
 
-        # 4) Update place cell activations for each scale (Direct assignment)
-        scale_idx_map = {scale_def["scale_index"]: i for i, scale_def in enumerate(self.scales)}
+            source = torch.as_tensor(source).detach()
+
+            destination.copy_(
+                source.to(
+                    device=destination.device,
+                    dtype=destination.dtype,
+                    non_blocking=False,
+                )
+            )
+
+        def validate_history_shape(history, activation, name):
+            """
+            Reject unexpected dimensional changes rather than
+            silently erasing previously recorded history.
+            """
+
+            expected = tuple(history.shape[1:])
+            actual = tuple(activation.shape)
+
+            if actual != expected:
+                raise RuntimeError(
+                    f"{name} history shape mismatch: "
+                    f"expected {expected}, got {actual}"
+                )
+
+        # -----------------------------------------------------
+        # 1. Robot position
+        # -----------------------------------------------------
+
+        if update_loc:
+            if (
+                update_pcn
+                and hasattr(self, "last_pcn_position")
+            ):
+                self.hmap_loc[row] = self.last_pcn_position
+
+            else:
+                self.hmap_loc[row] = (
+                    self.robot.getField("translation")
+                    .getSFVec3f()
+                )
+
+        # -----------------------------------------------------
+        # 2. Head direction activity
+        # -----------------------------------------------------
+
+        if update_hdn:
+            copy_to_history(
+                self.hmap_hdn[row],
+                self.hd_activations,
+            )
+
+        # -----------------------------------------------------
+        # 3. Place-cell activity for each scale
+        # -----------------------------------------------------
 
         if update_pcn:
-            for scale_def, act in zip(self.scales, self.pcn_activations_list):
-                scale_idx = scale_def["scale_index"]
 
-                # Ensure the scale index exists in the mapping
-                if scale_idx not in scale_idx_map:
-                    continue
+            if not (
+                len(self.hmap_pcn_activities)
+                == len(self.pcn_activations_list)
+                == len(self.scales)
+            ):
+                raise RuntimeError(
+                    "PCN history scale count mismatch."
+                )
 
-                mapped_index = scale_idx_map[scale_idx]  # Convert scale index to valid list index
+            for scale_def, history, activation in zip(
+                self.scales,
+                self.hmap_pcn_activities,
+                self.pcn_activations_list,
+            ):
 
-                # Ensure correct shape
-                if self.hmap_pcn_activities[mapped_index].shape[1] != act.shape[0]:
-                    self.hmap_pcn_activities[mapped_index] = torch.zeros(
-                        (self.num_steps, act.shape[0]), device="cuda", dtype=torch.float32
-                    )
+                validate_history_shape(
+                    history,
+                    activation,
+                    f"PCN {scale_def['name']}",
+                )
 
-                # Store activations directly
-                self.hmap_pcn_activities[mapped_index][self.step_count] = act
+                copy_to_history(
+                    history[row],
+                    activation,
+                )
 
-        # 4.5) Update grid cell activations for each scale
+        # -----------------------------------------------------
+        # 4. Grid-cell activity for each scale
+        # -----------------------------------------------------
+
         if update_gcn:
-            for scale_def, act in zip(self.scales, self.grid_activations_list):
-                if act is None:  # Skip if no grid cells for this scale
+
+            if not (
+                len(self.hmap_gcn_activities)
+                == len(self.grid_activations_list)
+                == len(self.scales)
+            ):
+                raise RuntimeError(
+                    "GCN history scale count mismatch."
+                )
+
+            for scale_def, history, activation in zip(
+                self.scales,
+                self.hmap_gcn_activities,
+                self.grid_activations_list,
+            ):
+
+                if activation is None:
                     continue
 
-                scale_idx = scale_def["scale_index"]
+                validate_history_shape(
+                    history,
+                    activation,
+                    f"GCN {scale_def['name']}",
+                )
 
-                # Ensure the scale index exists in the mapping
-                if scale_idx not in scale_idx_map:
-                    continue
+                copy_to_history(
+                    history[row],
+                    activation,
+                )
 
-                mapped_index = scale_idx_map[scale_idx]  # Convert scale index to valid list index
+        # -----------------------------------------------------
+        # 5. Scale priority
+        # -----------------------------------------------------
 
-                # Ensure correct shape
-                if self.hmap_gcn_activities[mapped_index].shape[1] != act.shape[0]:
-                    self.hmap_gcn_activities[mapped_index] = torch.zeros(
-                        (self.num_steps, act.shape[0]), device="cuda", dtype=torch.float32
-                    )
+        if (
+            update_scale_priority
+            and hasattr(self, "scale_idx")
+        ):
+            copy_to_history(
+                self.hmap_scale_priority[row],
+                self.scale_idx,
+            )
 
-                # Store activations directly
-                self.hmap_gcn_activities[mapped_index][self.step_count] = act
+        # -----------------------------------------------------
+        # 6. Proximity
+        # -----------------------------------------------------
 
-        # 5) Update scale priority
-        if update_scale_priority and hasattr(self, 'scale_idx'):
-            self.hmap_scale_priority[self.step_count] = self.scale_idx
+        if update_prox and hasattr(self, "prox"):
+            copy_to_history(
+                self.hmap_prox[row],
+                self.prox,
+            )
 
-        # 6) Update proximity value if available
-        if update_prox and hasattr(self, 'prox'):
-            self.hmap_prox[self.step_count] = self.prox
-
+        # Preserve existing history indexing.
         self.step_count += 1
+
+        # -----------------------------------------------------
+        # 7. Optional memory profiling
+        # -----------------------------------------------------
+
+        if self.profile_memory:
+            if (
+                self.step_count == 1
+                or self.step_count - self.profile_last_step >= 100
+            ):
+                self._profile_memory_snapshot("runtime")
+                self.profile_last_step = self.step_count
+
 
     def diagnose_movement(self):
         """Test motor execution independently of neural navigation."""
@@ -3204,6 +3603,7 @@ class Driver(Supervisor):
         - The agent's path if save_trajectory=True
         """
         files_saved = []
+        self._profile_memory_snapshot("before_save")
 
         # Ensure directories exist
         os.makedirs(self.hmap_dir, exist_ok=True)
@@ -3269,7 +3669,7 @@ class Driver(Supervisor):
             # (b) Head direction history
             hmap_hdn_path = os.path.join(self.hmap_dir, f"{prefix}hmap_hdn.pkl")
             with open(hmap_hdn_path, "wb") as f:
-                pickle.dump(self.hmap_hdn[: self.step_count].cpu(), f)
+                pickle.dump(self.hmap_hdn[: self.step_count].cpu().clone(), f)
             files_saved.append(hmap_hdn_path)
 
             # (c) Place-cell history maps for each scale
@@ -3349,9 +3749,15 @@ class Driver(Supervisor):
                       RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO,
                       RobotMode.PLOTTING_AUTO,
                       RobotMode.PLOTTING_COVERAGE_AUTO}
-        show_messagebox = (not self.stats_collector and
-                          (self.robot_mode not in auto_modes or
-                           self.current_auto_trial == self.num_auto_trials))
+        show_messagebox = (
+            not self.profile_memory
+            and not self.stats_collector
+            and (
+                self.robot_mode not in auto_modes
+                or self.current_auto_trial == self.num_auto_trials
+            )
+        )
+        self._profile_memory_snapshot("after_save")
 
         if show_messagebox:
              root = tk.Tk()
