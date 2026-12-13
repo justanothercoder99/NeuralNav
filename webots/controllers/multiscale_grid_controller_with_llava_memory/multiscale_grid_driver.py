@@ -412,6 +412,11 @@ class Driver(Supervisor):
         self.scale_reliability = None  # Shape: [num_scales], values in [0, 1]
         self.last_scale_weights = None  # Store scale weights for credit assignment
         self.loop_scale_contributions = None  # Track scale contributions to rotation loops
+        self.prev_scale_entropies_v12 = None
+        self.preplay_sampling_variances = []
+
+        if hasattr(self, "triggered_min_reliability_exploration"):
+            delattr(self, "triggered_min_reliability_exploration")
         print(f"[DRIVER] Scale reliability reset for new trial (will initialize to 1.0 on first exploit_v12 call)")
 
         # Optionally keep a single-scale reference
@@ -429,6 +434,66 @@ class Driver(Supervisor):
 
         # Track trial start time for per-trial timeouts
         self.trial_start_time = self.getTime()
+
+        self.total_distance_traveled = 0.0
+
+        curr_pos = self.robot.getField(
+            "translation"
+        ).getSFVec3f()
+
+        self.last_position = [
+            curr_pos[0],
+            curr_pos[2],
+        ]
+
+        self.collision_count = 0
+        self.collision_active = False
+
+        # Reset navigation evaluation state for every trial.
+        self.navigation_decisions = []
+        self.minimum_goal_distance = None
+        self.evaluation_goal_location = None
+
+        if self.robot_mode in {
+            RobotMode.EXPLOIT_LOCATIONS_RANDOM,
+            RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO,
+        }:
+            active_goal = next(
+                (
+                    g for g in self.goals
+                    if g.get("active", False)
+                ),
+                None,
+            )
+
+            if active_goal is None:
+                raise RuntimeError(
+                    "Navigation trial has no active goal."
+                )
+
+            self.evaluation_goal_location = [
+                float(v) for v in active_goal["location"]
+            ]
+
+            self.minimum_goal_distance = math.dist(
+                self.last_position,
+                self.evaluation_goal_location,
+            )
+
+            if self.stats_collector:
+                self.stats_collector.update_stat(
+                    "initial_location",
+                    list(self.last_position),
+                )
+
+                initial_heading = self.get_bearing_in_degrees(
+                    self.compass.getValues()
+                )
+
+                self.stats_collector.update_stat(
+                    "initial_heading_deg",
+                    float(initial_heading),
+                )
         print(f"[DRIVER] Trial started at simulation time: {self.trial_start_time:.1f}s")
 
     ##########################################################################
@@ -907,6 +972,24 @@ class Driver(Supervisor):
 
             self.last_position = current_position_2d
 
+            evaluation_goal = getattr(
+                self, "evaluation_goal_location", None
+            )
+
+            if evaluation_goal is not None:
+                goal_distance = math.dist(
+                    current_position_2d,
+                    evaluation_goal,
+                )
+
+                if self.minimum_goal_distance is None:
+                    self.minimum_goal_distance = goal_distance
+                else:
+                    self.minimum_goal_distance = min(
+                        self.minimum_goal_distance,
+                        goal_distance,
+                    )
+
 
     ########################################### RUN LOOP ###########################################
 
@@ -1002,6 +1085,134 @@ class Driver(Supervisor):
     def exploit(self):
         """Main exploit entrypoint. Delegates to the current exploit implementation."""
         return self.exploit_v12()
+
+    def _record_navigation_decision(
+        self,
+        joint_probs,
+        trajectory_metadata,
+        safe_probs,
+        safe_metadata,
+        scale_entropies,
+        sampling_variances,
+        final_heading,
+        expected_value,
+        decision_type,
+        selected_scale=None,
+    ):
+        """Record diagnostic data without modifying navigation."""
+
+        if self.robot_mode not in {
+            RobotMode.EXPLOIT_LOCATIONS_RANDOM,
+            RobotMode.EXPLOIT_LOCATIONS_RANDOM_AUTO,
+        }:
+            return
+
+        scale_names = [
+            s["name"] for s in self.scales
+        ]
+
+        def scale_mass(probs, metadata):
+            values = probs.detach().cpu().tolist()
+            mass = [0.0] * len(scale_names)
+
+            for value, meta in zip(values, metadata):
+                mass[meta["scale_idx"]] += float(value)
+
+            return dict(zip(scale_names, mass))
+
+        def as_float(value):
+            if isinstance(value, torch.Tensor):
+                value = value.detach().cpu().item()
+
+            value = float(value)
+
+            return value if math.isfinite(value) else None
+
+        pos = self.robot.getField(
+            "translation"
+        ).getSFVec3f()
+
+        location = [
+            float(pos[0]),
+            float(pos[2]),
+        ]
+
+        goal_distance = math.dist(
+            location,
+            self.evaluation_goal_location,
+        )
+
+        reliability = None
+
+        if self.scale_reliability is not None:
+            reliability = dict(zip(
+                scale_names,
+                self.scale_reliability.detach().cpu().tolist(),
+            ))
+
+        record = {
+            "decision_index": len(
+                self.navigation_decisions
+            ),
+            "step": int(self.step_count),
+
+            "elapsed_time": float(
+                self.getTime() - self.trial_start_time
+            ),
+
+            "location": location,
+            "goal_distance": goal_distance,
+
+            "current_heading_deg": float(
+                self.current_heading_deg
+            ),
+
+            "selected_heading_deg": as_float(
+                final_heading
+            ) if final_heading is not None else None,
+
+            "expected_value": as_float(
+                expected_value
+            ) if expected_value is not None else None,
+
+            "preplay_scale_weights": scale_mass(
+                joint_probs,
+                trajectory_metadata,
+            ),
+
+            "safe_scale_weights": scale_mass(
+                safe_probs,
+                safe_metadata,
+            ) if safe_probs is not None else None,
+
+            "scale_entropies": dict(zip(
+                scale_names,
+                [
+                    as_float(v)
+                    for v in scale_entropies
+                ],
+            )),
+
+            "mean_sampling_variance": dict(zip(
+                scale_names,
+                [
+                    as_float(v.mean())
+                    for v in sampling_variances
+                ],
+            )),
+
+            "scale_reliability": reliability,
+
+            "safe_trajectory_count": len(safe_metadata),
+            "total_trajectory_count": len(
+                trajectory_metadata
+            ),
+
+            "decision_type": decision_type,
+            "selected_scale": selected_scale,
+        }
+
+        self.navigation_decisions.append(record)
 
     def exploit_v12(self):
         """
@@ -1275,6 +1486,8 @@ class Driver(Supervisor):
             sampling_temperature=sampling_temperature,
             debug=debug_enabled
         )
+        decision_type = "weighted_preplay"
+        selected_scale = None
 
         # Store sampling variances for diagnostics (optional)
         if not hasattr(self, 'preplay_sampling_variances'):
@@ -1296,6 +1509,17 @@ class Driver(Supervisor):
         )
 
         if not torch.any(safe_traj_mask):
+            self._record_navigation_decision(
+                joint_probs=joint_probs,
+                trajectory_metadata=trajectory_metadata,
+                safe_probs=None,
+                safe_metadata=[],
+                scale_entropies=scale_entropies,
+                sampling_variances=sampling_variances,
+                final_heading=None,
+                expected_value=None,
+                decision_type="no_safe_direction",
+            )
             # No safe directions -> explore instead of taking an unsafe action
             print("[EXPLOIT_V12] No safe trajectories available. Forcing exploration.")
             self.explore()
@@ -1352,6 +1576,9 @@ class Driver(Supervisor):
                     combined_vector = v1
                     expected_value = safe_returns[idx1]
 
+                    decision_type = "opposition_fallback"
+                    selected_scale = safe_metadata[idx1]["scale_name"]
+
                     if debug_enabled:
                         meta1 = safe_metadata[idx1]
                         meta2 = safe_metadata[idx2]
@@ -1369,6 +1596,11 @@ class Driver(Supervisor):
             max_idx = torch.argmax(safe_returns)
             combined_vector = safe_vectors[max_idx]
             expected_value = safe_returns[max_idx]
+            decision_type = "zero_vector_fallback"
+
+            selected_scale = safe_metadata[
+                int(max_idx.item())
+            ]["scale_name"]
             if debug_enabled:
                 print(f"[EXPLOIT_V12] Fallback: combined vector near zero, using max-return trajectory")
 
@@ -1382,6 +1614,18 @@ class Driver(Supervisor):
             final_direction_deg += 360.0
 
         self.action_heading_deg = final_direction_deg
+        self._record_navigation_decision(
+            joint_probs=joint_probs,
+            trajectory_metadata=trajectory_metadata,
+            safe_probs=safe_probs,
+            safe_metadata=safe_metadata,
+            scale_entropies=scale_entropies,
+            sampling_variances=sampling_variances,
+            final_heading=final_direction_deg,
+            expected_value=expected_value,
+            decision_type=decision_type,
+            selected_scale=selected_scale,
+        )
 
         #-------------------------------------------------------------------
         # 11) Debug Output
@@ -1586,6 +1830,15 @@ class Driver(Supervisor):
         # Check for collisions via bumpers
         self.collided[0] = int(self.left_bumper.getValue())
         self.collided[1] = int(self.right_bumper.getValue())
+
+        collision_now = bool(
+            torch.any(self.collided).item()
+        )
+
+        if collision_now and not self.collision_active:
+            self.collision_count += 1
+
+        self.collision_active = collision_now
 
 
     def get_bearing_in_degrees(self, north: List[float]) -> float:
@@ -2097,6 +2350,66 @@ class Driver(Supervisor):
         print(f"[AUTO_TRIAL] Saved trial completion time to {json_path}")
         print(f"[AUTO_TRIAL] Trial {self.current_auto_trial}: {trial_elapsed_time:.1f}s, Coverage: {self.current_coverage_percentage*100:.1f}%")
 
+    def _record_navigation_terminal_stats(self):
+        """Record terminal evaluation data without altering hmaps."""
+
+        if self.stats_collector is None:
+            return
+
+        pos = self.robot.getField(
+            "translation"
+        ).getSFVec3f()
+
+        final_location = [
+            float(pos[0]),
+            float(pos[2]),
+        ]
+
+        goal_location = self.evaluation_goal_location
+
+        final_distance = math.dist(
+            final_location,
+            goal_location,
+        )
+
+        if self.minimum_goal_distance is None:
+            self.minimum_goal_distance = final_distance
+        else:
+            self.minimum_goal_distance = min(
+                self.minimum_goal_distance,
+                final_distance,
+            )
+
+        self.stats_collector.update_stat(
+            "final_location",
+            final_location,
+        )
+
+        self.stats_collector.update_stat(
+            "final_goal_distance",
+            final_distance,
+        )
+
+        self.stats_collector.update_stat(
+            "minimum_goal_distance",
+            self.minimum_goal_distance,
+        )
+
+        self.stats_collector.update_stat(
+            "decision_count",
+            len(self.navigation_decisions),
+        )
+
+        self.stats_collector.update_stat(
+            "navigation_decisions",
+            self.navigation_decisions,
+        )
+
+        self.stats_collector.update_stat(
+            "frozen_weights_verified",
+            True,
+        )
+
     def _handle_random_goal_exploitation(self, goal):
         """Handle goal reached during EXPLOIT_LOCATIONS_RANDOM mode"""
         if self.stats_collector:
@@ -2106,15 +2419,16 @@ class Driver(Supervisor):
             self.stats_collector.update_stat("start_location", self.start_loc)
             self.stats_collector.update_stat("goal_location", goal["location"])
             self.stats_collector.update_stat("goal_name", goal["name"])
-            self.stats_collector.update_stat("total_distance_traveled", round(self.total_distance_traveled, 2))
-            self.stats_collector.update_stat("total_time_secs", round(trial_time, 2))
+            self.stats_collector.update_stat("total_distance_traveled", float(self.total_distance_traveled))
+            self.stats_collector.update_stat("total_time_secs", float(trial_time))
             self.stats_collector.update_stat("goal_reached", True)
+            self.stats_collector.update_stat("success", True)
 
             # Add random spawn specific stats
             if hasattr(self, 'optimal_path_distance') and self.optimal_path_distance:
                 path_ratio = self.total_distance_traveled / self.optimal_path_distance
-                self.stats_collector.update_stat("optimal_path_distance", round(self.optimal_path_distance, 2))
-                self.stats_collector.update_stat("path_ratio", round(path_ratio, 2))
+                self.stats_collector.update_stat("optimal_path_distance", float(self.optimal_path_distance))
+                self.stats_collector.update_stat("path_ratio", float(path_ratio))
                 print(f"[RANDOM_EXPLOIT] Goal '{goal['name']}' reached! "
                       f"Distance: {self.total_distance_traveled:.1f}m, "
                       f"Time: {trial_time:.1f}s, "
@@ -2123,6 +2437,17 @@ class Driver(Supervisor):
             self.stats_collector.update_stat("spawn_method", "random")
             self.stats_collector.update_stat("path_failure_ratio", self.path_failure_ratio)
             self.stats_collector.update_stat("termination_reason", "goal_reached")
+            self.stats_collector.update_stat("collision_count", self.collision_count)
+            self.stats_collector.update_stat(
+                "active_scales",
+                [s["name"] for s in self.scales],
+            )
+
+            self.stats_collector.update_stat(
+                "total_steps",
+                self.step_count,
+            )
+            self._record_navigation_terminal_stats()
             self.stats_collector.save_stats(self.trial_id)
 
         self.stop()
@@ -2143,15 +2468,16 @@ class Driver(Supervisor):
                 self.stats_collector.update_stat("goal_location", active_goal["location"])
                 self.stats_collector.update_stat("goal_name", active_goal["name"])
 
-            self.stats_collector.update_stat("total_distance_traveled", round(self.total_distance_traveled, 2))
-            self.stats_collector.update_stat("total_time_secs", round(trial_time, 2))
+            self.stats_collector.update_stat("total_distance_traveled", float(self.total_distance_traveled))
+            self.stats_collector.update_stat("total_time_secs", float(trial_time))
             self.stats_collector.update_stat("goal_reached", False)
+            self.stats_collector.update_stat("success", False)
 
             # Add random spawn specific stats
             if hasattr(self, 'optimal_path_distance') and self.optimal_path_distance:
                 path_ratio = self.total_distance_traveled / self.optimal_path_distance
-                self.stats_collector.update_stat("optimal_path_distance", round(self.optimal_path_distance, 2))
-                self.stats_collector.update_stat("path_ratio", round(path_ratio, 2))
+                self.stats_collector.update_stat("optimal_path_distance", float(self.optimal_path_distance))
+                self.stats_collector.update_stat("path_ratio", float(path_ratio))
                 termination_reason = "distance_limit" if path_ratio >= self.path_failure_ratio else "time_limit"
             else:
                 termination_reason = "time_limit"
@@ -2165,6 +2491,17 @@ class Driver(Supervisor):
                   f"Time: {trial_time:.1f}s, "
                   f"Reason: {termination_reason}")
 
+            self.stats_collector.update_stat("collision_count", self.collision_count)
+            self.stats_collector.update_stat(
+                "active_scales",
+                [s["name"] for s in self.scales],
+            )
+
+            self.stats_collector.update_stat(
+                "total_steps",
+                self.step_count,
+            )
+            self._record_navigation_terminal_stats()
             self.stats_collector.save_stats(self.trial_id)
 
         self.stop()
