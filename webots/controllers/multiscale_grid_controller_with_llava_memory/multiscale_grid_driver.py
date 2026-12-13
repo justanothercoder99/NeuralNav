@@ -724,10 +724,11 @@ class Driver(Supervisor):
         """Load goal-specific RCNs for EXPLOIT_LOCATIONS_RANDOM mode"""
         multi_goal_dir = os.path.join(self.network_dir, "multi_goal_rewards")
 
-        if not os.path.exists(multi_goal_dir):
-            print(f"[WARNING] Multi-goal rewards directory not found: {multi_goal_dir}")
-            print(f"[WARNING] Make sure to run LEARN_LOCATIONS_COVERAGE first!")
-            return
+        if not os.path.isdir(multi_goal_dir):
+            raise FileNotFoundError(
+                f"Required goal-specific reward maps not found: "
+                f"{multi_goal_dir}"
+            )
 
         print(f"[DRIVER] Loading goal-specific RCNs for goal: {goal_name}")
         self.rcns = []
