@@ -9,6 +9,8 @@ import math
 import torch
 from pathlib import Path
 from datetime import datetime
+import random
+import numpy as np
 
 # Set project root.
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -843,41 +845,190 @@ def load_or_create_navigation_manifest(
             raise RuntimeError("Duplicate starting positions")
 
     return manifest
+
+def _run_random_spawn_trials(mode, trial_config, **kwargs):
+    """Execute a fixed, reproducible navigation benchmark."""
+
+    trials_per_goal = trial_config["trials_per_goal"]
+
+    if not kwargs.get("save_data", False):
+        raise ValueError(
+            "Benchmark execution requires save_data=True"
+        )
+
+    min_spawn_distance = kwargs.get("min_spawn_distance", 6.0)
+    wall_clearance = kwargs.get("wall_clearance", 0.5)
+    path_failure_ratio = kwargs.get("path_failure_ratio", 10.0)
+    run_time_hours = kwargs.get("run_time_hours", 0.25)
+
+    bot = Driver()
+    world_name = get_world_name(bot)
+
+    goal_config = kwargs.get("goal_config", {})
+    goals = goal_config.get("goals", [])
+
+    scale_names = kwargs.get("scale_names", [])
+    scale_name_str = "_".join(scale_names)
+
+    benchmark_root = (
+        Path(PROJECT_ROOT)
+        / "analysis"
+        / "navigation_benchmarks"
+        / world_name
+        / "benchmark_v1"
+    )
+
+    manifest = load_or_create_navigation_manifest(
+        world_name=world_name,
+        goals=goals,
+        trials_per_goal=trials_per_goal,
+        min_spawn_distance=min_spawn_distance,
+        wall_clearance=wall_clearance,
+        path_failure_ratio=path_failure_ratio,
+        run_time_hours=run_time_hours,
+        manifest_path=benchmark_root / "manifest.json",
+    )
+
+    trials = manifest["trials"]
+
+    # Use a separate directory for each experimental run.
+    run_id = datetime.now().strftime(
+        "%Y%m%d_%H%M%S_%f"
+    )
+
+    output_root = (
+        benchmark_root
+        / "spatial_only"
+        / scale_name_str
+        / run_id
+    )
+
+    stats_folder = output_root / "JSON"
+    hmaps_folder = output_root / "hmaps"
+    parameters_folder = output_root / "parameters"
+
+    for folder in (
+        stats_folder,
+        hmaps_folder,
+        parameters_folder,
+    ):
+        folder.mkdir(parents=True, exist_ok=False)
+
+    # Preserve the exact task set with the results.
+    with open(output_root / "manifest.json", "w") as f:
+        json.dump(manifest, f, indent=2, allow_nan=False)
+
+    print(f"[BENCHMARK] Output: {output_root}")
+
+    goals_by_name = {g["name"]: g for g in goals}
+
+    completed_trials = 0
     successful_trials = 0
-    for i, (combination, path_result) in enumerate(zip(combinations, path_results)):
-        if not path_result["success"]:
-            print(f"[RANDOM_SPAWN] Skipping trial with failed path: {combination['goal_name']} trial {combination['trial_number']}")
-            continue
 
-        start_pos = combination["start"]
-        goal_name = combination["goal_name"]
-        trial_number = combination["trial_number"]
-        optimal_distance = path_result["distance"]
+    for i, trial in enumerate(trials, start=1):
+        trial_id = trial["trial_id"]
+        start_pos = trial["start"]
+        goal_name = trial["goal_name"]
+        navigation_seed = trial["navigation_seed"]
 
-        # Create trial ID
-        trial_id = f"trial_{trial_number}_goal_{goal_name}_random"
+        print(
+            f"[BENCHMARK] {i}/{len(trials)} | "
+            f"{trial_id} | start={start_pos} | "
+            f"goal={goal_name} | seed={navigation_seed}"
+        )
 
-        print(f"[RANDOM_SPAWN] Running {trial_id}: Start {start_pos} -> Goal {goal_name} ({successful_trials + 1}/{len([p for p in path_results if p['success']])})")
+        # Seed once per trial, not once per decision.
+        random.seed(navigation_seed)
+        np.random.seed(navigation_seed)
+        torch.manual_seed(navigation_seed)
 
-        # Prepare trial-specific kwargs
-        trial_kwargs = kwargs.copy()
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(navigation_seed)
+
+        # Independent collector for every trial.
+        collector = stats_collector(
+            output_dir=str(stats_folder)
+        )
+
+        collector.update_stat(
+            "navigation_seed", navigation_seed
+        )
+
+        collector.update_stat(
+            "goal_radius",
+            trial["goal_radius"],
+        )
+
+        trial_kwargs = {
+            k: v for k, v in kwargs.items()
+            if k != "start_loc"
+        }
+
         trial_kwargs["goal_config"] = {
             "type": "multi",
-            "goals": goals,
-            "target_goal": goal_name  # Set target goal for this trial
+            "goals": [
+                dict(g) for g in goals_by_name.values()
+            ],
+            "target_goal": goal_name,
         }
-        trial_kwargs["optimal_path_distance"] = optimal_distance
-        trial_kwargs["path_failure_ratio"] = path_failure_ratio
-        trial_kwargs["paths_folder"] = paths_folder
-        trial_kwargs["hmaps_folder"] = hmaps_folder if save_data else None
-        trial_kwargs["path_visualization"] = path_result.get("visualization_path", None)
 
-        # Run single trial (fresh driver instance for each trial)
-        _run_single_trial(bot, mode, trial_id, start_pos, goal_name, stats_collector_instance, **trial_kwargs)
-        successful_trials += 1
+        trial_kwargs["optimal_path_distance"] = (
+            trial["optimal_path_distance"]
+        )
 
-    print(f"[RANDOM_SPAWN] Completed {successful_trials} trials successfully")
+        trial_kwargs["path_failure_ratio"] = (
+            path_failure_ratio
+        )
 
+        trial_kwargs["navigation_seed"] = navigation_seed
+        trial_kwargs["paths_folder"] = None
+        trial_kwargs["hmaps_folder"] = str(hmaps_folder)
+        trial_kwargs["parameters_folder"] = str(
+            parameters_folder
+        )
+
+        _run_single_trial(
+            bot,
+            mode,
+            trial_id,
+            start_pos,
+            goal_name,
+            collector,
+            **trial_kwargs,
+        )
+
+        result_path = stats_folder / f"{trial_id}.json"
+
+        if not result_path.exists():
+            raise RuntimeError(
+                f"Missing completed trial result: {trial_id}"
+            )
+
+        with open(result_path, "r") as f:
+            result = json.load(f)
+
+        if result["trial_id"] != trial_id:
+            raise RuntimeError("Saved trial ID mismatch")
+
+        completed_trials += 1
+
+        if result["success"] is True:
+            successful_trials += 1
+
+        print(
+            f"[BENCHMARK] Completed: "
+            f"{completed_trials}/{len(trials)} | "
+            f"Reached goal: {successful_trials}"
+        )
+
+    bot.stop()
+
+    print(
+        f"[BENCHMARK] Final success rate: "
+        f"{successful_trials}/{completed_trials}"
+    )
+
+    bot.simulationSetMode(bot.SIMULATION_MODE_PAUSE)
 
 def _check_trial_exists(auto_trial_name, world_name, trial_num):
     """
