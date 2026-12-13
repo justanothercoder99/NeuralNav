@@ -88,19 +88,28 @@ class PathPlanner:
         return usable_bounds
 
     def _create_obstacle_grid(self) -> np.ndarray:
-        """
-        Create binary grid marking obstacle cells (True = obstacle, False = free)
+        """Create occupancy grid with obstacle and wall clearance."""
 
-        Returns:
-            Binary numpy array representing obstacle grid
-        """
-        # Initialize all cells as free
-        grid = np.zeros((self.grid_height, self.grid_width), dtype=bool)
+        grid = np.zeros(
+            (self.grid_height, self.grid_width),
+            dtype=bool,
+        )
 
-        # Mark obstacle cells
+        # Apply clearance to internal obstacles.
         for obstacle in self.world_config["obstacles"]:
             if obstacle["type"] == "rectangle":
                 self._mark_rectangle_obstacle(grid, obstacle)
+
+        # Apply clearance to the environment boundary.
+        clearance_cells = math.ceil(
+            self.wall_clearance / self.grid_cell_size
+        )
+
+        if clearance_cells > 0:
+            grid[:clearance_cells, :] = True
+            grid[-clearance_cells:, :] = True
+            grid[:, :clearance_cells] = True
+            grid[:, -clearance_cells:] = True
 
         return grid
 
@@ -370,11 +379,13 @@ def generate_spawn_locations(world_name: str, goals: List[Dict], trials_per_goal
             # Generate random candidate position
             candidate_pos = generate_random_position(generation_bounds)
 
+            # Snap to grid
+            snapped_pos = snap_to_grid(candidate_pos, GRID_CELL_SIZE, world_size)
             # Validate the candidate position
-            if is_valid_spawn_location(candidate_pos, world_config, goal_location,
-                                     min_spawn_distance, wall_clearance):
-                # Snap to grid and add to list
-                snapped_pos = snap_to_grid(candidate_pos, GRID_CELL_SIZE, world_size)
+            if (is_valid_spawn_location(snapped_pos, world_config, goal_location,
+                                     min_spawn_distance, wall_clearance) 
+                and snapped_pos not in goal_spawn_locations):
+                # Add snapped grid to list
                 goal_spawn_locations.append(snapped_pos)
 
                 if len(goal_spawn_locations) % 5 == 0:  # Progress updates
@@ -430,15 +441,16 @@ def get_neighbors(position: Tuple[int, int], grid_width: int, grid_height: int) 
     neighbors = []
 
     # 8-directional movement (including diagonals)
+    diagonal_cost = math.sqrt(2)
     directions = [
         (0, 1, 1.0),    # North
-        (1, 1, 1.414),  # Northeast (sqrt(2))
+        (1, 1, diagonal_cost),  # Northeast (sqrt(2))
         (1, 0, 1.0),    # East
-        (1, -1, 1.414), # Southeast
+        (1, -1, diagonal_cost), # Southeast
         (0, -1, 1.0),   # South
-        (-1, -1, 1.414), # Southwest
+        (-1, -1, diagonal_cost), # Southwest
         (-1, 0, 1.0),   # West
-        (-1, 1, 1.414)  # Northwest
+        (-1, 1, diagonal_cost)  # Northwest
     ]
 
     for dx, dy, cost in directions:
@@ -574,6 +586,17 @@ def astar_pathfind(start_pos: List[float], goal_location: List[float], goal_radi
             neighbor_x, neighbor_y = neighbor_pos
             if planner.grid[neighbor_y, neighbor_x]:
                 continue
+            
+            current_x, current_y = current.position
+            dx = neighbor_x - current_x
+            dy = neighbor_y - current_y
+
+            if dx != 0 and dy != 0:
+                if (
+                    planner.grid[current_y, neighbor_x]
+                    or planner.grid[neighbor_y, current_x]
+                ):
+                    continue
 
             tentative_g = current.g_cost + move_cost
 
@@ -586,6 +609,7 @@ def astar_pathfind(start_pos: List[float], goal_location: List[float], goal_radi
                 neighbor_node.g_cost = tentative_g
                 neighbor_node.f_cost = neighbor_node.g_cost + neighbor_node.h_cost
                 neighbor_node.parent = current
+                heapq.heapify(open_set)
             else:
                 # Create new node
                 # Use closest goal cell for heuristic
